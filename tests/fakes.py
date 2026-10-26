@@ -110,6 +110,11 @@ def call(name, **args):
 
 
 class ScriptedLLM:
+    def verify_products(self, request, candidates, history):
+        # Explicit deterministic verifier double. These scripted orchestration tests
+        # do not evaluate semantics; test_search_safety separately tests rejection/abstention.
+        return {"accepted_ids": [p["id"] for p in candidates], "uncertain_ids": []}
+
     """Pops one scripted reply per LLM call (a dict, or a callable(messages) -> dict). Records every request."""
 
     def __init__(self, *replies, fail=False):

@@ -104,8 +104,11 @@ def main() -> None:
     ap.add_argument("--raw-media", type=int)
     ap.add_argument("--check-llm", action="store_true")
     ap.add_argument("--catalog-check", metavar="TEXT")
+    ap.add_argument("--diagnostics", action="store_true", help="Log search outcome/counts; no additional customer text")
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    if args.diagnostics:
+        logging.getLogger("tix.search_audit").setLevel(logging.INFO)
     if args.check_llm:
         return check_llm()
     if args.catalog_check:

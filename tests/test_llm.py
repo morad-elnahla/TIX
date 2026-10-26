@@ -80,7 +80,8 @@ def test_plain_answer_and_tool_call_are_parsed():
     assert g.chat([], [])["tool_calls"] == [{"id": "t0", "name": "search_products", "arguments": '{"queries":["حليب"]}'}]
 
 
-def test_empty_reasoning_only_answer_is_retried_not_returned_blank():
+def test_empty_reasoning_only_answer_is_retried_not_returned_blank(monkeypatch):
+    monkeypatch.setattr(config, "LLM_RETRIES", 1)
     g, sdk, _ = llm(resp(""), resp("تمام"))
     assert g.chat([], [])["content"] == "تمام" and used(sdk) == [M1, M1]
 
@@ -88,13 +89,14 @@ def test_empty_reasoning_only_answer_is_retried_not_returned_blank():
 def test_gpt_oss_gets_low_reasoning_effort_and_other_models_do_not():
     g, sdk, _ = llm(resp("a"), models=(M1,))
     g.chat([], [{"type": "function"}])
-    assert sdk.kwargs[0]["reasoning_effort"] == config.REASONING_EFFORT and sdk.kwargs[0]["max_tokens"] >= 1000
+    assert sdk.kwargs[0]["reasoning_effort"] == config.REASONING_EFFORT and sdk.kwargs[0]["max_tokens"] == config.LLM_MAX_TOKENS
     g, sdk, _ = llm(resp("b"), models=("qwen/qwen3-32b",))
     g.chat([], [{"type": "function"}])
     assert "reasoning_effort" not in sdk.kwargs[0]
 
 
-def test_malformed_tool_call_400_is_retried_once_then_falls_to_next_model():
+def test_malformed_tool_call_400_is_retried_once_then_falls_to_next_model(monkeypatch):
+    monkeypatch.setattr(config, "LLM_RETRIES", 1)
     bad = HTTPErr(400, "Error code: 400 - {'error': {'code': 'tool_use_failed'}}")
     g, sdk, _ = llm(bad, bad, resp("ok"))
     assert g.chat([], [])["content"] == "ok" and used(sdk) == [M1, M1, M2]
@@ -202,12 +204,14 @@ def test_no_configured_model_exists_gives_llmerror_and_zero_chat_requests():
     assert sdk.kwargs == []
 
 
-def test_transient_5xx_is_retried_once_on_the_same_model():
+def test_transient_5xx_is_retried_once_on_the_same_model(monkeypatch):
+    monkeypatch.setattr(config, "LLM_RETRIES", 1)
     g, sdk, _ = llm(HTTPErr(503), resp("ok"))
     assert g.chat([], [])["content"] == "ok" and used(sdk) == [M1, M1]
 
 
-def test_everything_failing_raises_llmerror_with_bounded_requests():
+def test_everything_failing_raises_llmerror_with_bounded_requests(monkeypatch):
+    monkeypatch.setattr(config, "LLM_RETRIES", 1)
     g, sdk, _ = llm(*[HTTPErr(503)] * 4)
     with pytest.raises(LLMError):
         g.chat([], [])

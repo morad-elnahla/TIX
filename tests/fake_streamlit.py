@@ -48,5 +48,8 @@ class FakeSt:
     def empty(self):
         return _Slot(self)
 
+    def rerun(self):
+        self.events.append(("rerun", None, tuple(self.stack)))
+
     def of(self, kind):
         return [e for e in self.events if e[0] == kind]

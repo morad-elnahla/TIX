@@ -9,6 +9,9 @@ from tix.schemas import Product
 
 MSG = {
     "ar": {
+        "no_verified_match": "مش لاقي منتجات مطابقة لطلبك بالشروط دي ضمن النتائج اللي قدرت أتحقق منها. تحب تغيّر الميزانية أو توضح نوع المنتج أكتر؟",
+        "partial_results": "دي نتائج مطابقة من البيانات المتاحة، لكن مش قادر أؤكد إن الأسعار والتوفر محدثين دلوقتي.",
+        "search_uncertain": "مش قادر أتحقق من نتائج مطابقة لطلبك دلوقتي، فمش هقدر أأكد التوفر. جرّب تاني بعد شوية 🙏",
         "greeting": "أهلاً 👋 إزيك؟ بتدور على حاجة معينة النهارده؟",
         "llm_down": "حصلت مشكلة بسيطة من عندي 🙏 ممكن تبعتلي رسالتك تاني؟",
         "busy": "الدنيا زحمة شوية دلوقتي 🙏 ابعتلي رسالتك تاني بعد لحظات.",
@@ -19,6 +22,9 @@ MSG = {
         "currency": "جنيه",
     },
     "en": {
+        "no_verified_match": "I couldn't verify any products matching your request and filters in the checked results. Would you like to change the budget or clarify the product type?",
+        "partial_results": "These match the available data, but I can't confirm that prices and availability are up to date right now.",
+        "search_uncertain": "I can't verify matching products right now, so I can't confirm availability. Please try again shortly.",
         "greeting": "Hi 👋 How are you? Looking for something in particular today?",
         "llm_down": "Something hiccuped on my side 🙏 could you send that again?",
         "busy": "It's a bit busy right now 🙏 please send your message again in a moment.",

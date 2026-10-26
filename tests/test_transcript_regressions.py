@@ -30,16 +30,16 @@ def ids(r):
     return {p["id"] for p in r["products"]}
 
 
-def test_a_product_filed_one_level_up_is_kept_when_the_customer_narrows_to_a_child_category():
+def test_a_missing_child_category_is_not_proof_of_product_type():
     r = tools().run("search_products", {"queries": ["موبايل"], "category": "موبايلات أندرويد", "max_price": 5000}, Session())
-    assert ids(r) == {301}                                   # the Android phone under 5000 whose entry lacks "Android"
+    assert ids(r) == set()  # No evidence that the parent-only product is an Android phone.
     r = tools().run("search_products", {"queries": ["موبايل"], "category": "موبايلات أندرويد"}, Session())
-    assert ids(r) == {300, 301}                              # the iPhone (a different deepest category) stays out
+    assert ids(r) == {300}
 
 
 def test_same_rule_in_an_unrelated_category():
     r = tools().run("search_products", {"queries": ["مطبخ"], "category": "مقالي", "max_price": 100}, Session())
-    assert ids(r) == {311, 312}
+    assert ids(r) == set()  # A spatula/whisk is not a frying pan merely because it is in the kitchen.
     assert 310 not in ids(tools().run("search_products", {"queries": ["مطبخ"], "category": "مقالي", "max_price": 100}, Session()))
 
 

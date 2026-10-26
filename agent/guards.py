@@ -84,13 +84,14 @@ def sort_products(products: list[Product], sort: str | None) -> list[Product]:
 
 # ---------------------------------------------------------------- price statements in the model's reply
 _CUR = r"(?:جنيه|جنية|ج\.م|ج\b|egp|le\b|l\.e|pounds?)"
-_PRICE_RE = re.compile(rf"(\d[\d,]*(?:\.\d+)?)\s*{_CUR}|{_CUR}\s*(\d[\d,]*(?:\.\d+)?)", re.IGNORECASE)
+_NUMBER = r"(?:\d{1,3}(?:[, \u00a0\u202f]\d{3})+|\d+)(?:\.\d+)?"
+_PRICE_RE = re.compile(rf"({_NUMBER})\s*{_CUR}|{_CUR}\s*({_NUMBER})", re.IGNORECASE)
 
 
 def prices_in(text: str) -> list[float]:
     out = []
     for m in _PRICE_RE.finditer(normalize(text)):
-        raw = (m.group(1) or m.group(2)).replace(",", "")
+        raw = re.sub(r"[,\s]", "", m.group(1) or m.group(2))
         try:
             out.append(float(raw))
         except ValueError:

@@ -341,7 +341,7 @@ def test_context_sent_to_the_model_stays_small_after_a_long_chat():
         agent.run("وريني آيفون", sess)
     assert max(len(json.dumps(r, ensure_ascii=False)) for r in llm.requests) < 12000
     last = llm.requests[-1]
-    assert sum(1 for m in last if m["role"] in ("user", "assistant") and not m.get("tool_calls")) == 15  # 14 history + current
+    assert sum(1 for m in last if m["role"] in ("user", "assistant") and not m.get("tool_calls")) == config.HISTORY_MESSAGES + 1
 
 
 def test_new_conversation_resets_everything():

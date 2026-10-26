@@ -70,14 +70,14 @@ def test_mobile_budget_search_recovers_from_a_stale_snapshot_via_price_filter():
     assert [p["id"] for p in r["products"]] == [42]
 
 
-def test_mobile_budget_search_keeps_a_phone_already_seen_in_this_session():
+def test_historical_product_is_not_current_availability_evidence():
     phone = prod(42, "Xiaomi Redmi A5", 4500, "Xiaomi", PHONES, ELEC)
     sess = Session(user_text="عايز موبايل شاومي تحت ال 5 الاف جنيه")
     sess.remember([Product.from_raw(phone)])
     r = TixTools(FakeClient(CATALOG)).run(
         "search_products", {"queries": ["xiaomi"], "max_price": 5000}, sess
     )
-    assert [p["id"] for p in r["products"]] == [42]
+    assert r["products"] == []
 
 
 def test_no_match_inside_budget_reports_real_price_range(tools, sess):

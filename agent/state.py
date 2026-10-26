@@ -18,6 +18,13 @@ class Session:
     pending_cards: list[dict] = field(default_factory=list)  # cards the model asked to display in the current turn
     found: tuple | None = None                           # (products, unambiguous) of the latest search in the current turn
     user_text: str = ""                                  # the message being answered
+    degraded: bool = False                              # current turn used a fallback / encountered a tool failure
+    search_active: bool = False
+    search_intent: list[str] = field(default_factory=list)
+    search_eligible: set = field(default_factory=set)
+    search_outcome: str = ""  # matches | empty | uncertain | error; latest search only
+    search_partial: bool = False
+    search_verified: bool = False
 
     def history(self) -> list[dict]:
         """Recent text-only turns for the LLM (tool traffic of earlier turns is dropped on purpose)."""

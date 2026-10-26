@@ -90,6 +90,10 @@ class _Limited(Exception):
 
 
 class GroqLLM:
+    def verify_products(self, request, candidates, history):
+        from agent.verification import verify
+        return verify(self, request, candidates, history)
+
     def __init__(self, api_key: str | None = None, models: list[str] | None = None, client=None,
                  sleep=time.sleep, clock=time.monotonic):
         self.models = list(models or config.GROQ_MODELS)

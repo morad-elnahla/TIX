@@ -14,6 +14,7 @@ from tests.test_llm import HTTPErr, M1, M2, Clock, FakeSDK, resp
 def build(*outcomes, models=(M1, M2)):
     sdk, clk = FakeSDK(*outcomes), Clock()
     llm = GroqLLM(models=list(models), client=sdk, sleep=clk.sleep, clock=clk.now)
+    llm.verify_products = lambda request, candidates, history: {"accepted_ids": [p["id"] for p in candidates], "uncertain_ids": []}
     return SalesAgent(TixTools(FakeClient()), llm), sdk, clk, Session()
 
 

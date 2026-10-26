@@ -80,7 +80,8 @@ class Catalog:
         self.max_pages = max_pages or config.CATALOG_MAX_PAGES
         self.products: list[Product] = []
         self.state = "idle"  # idle | ready | failed
-        self._index: dict[int, tuple[set[str], set[str]]] = {}
+        self._index: dict[Product, tuple[set[str], set[str]]] = {}
+        self.truncated = False
         self._loaded_at = self._failed_at = 0.0
         self._pages: dict[int, list] = {}
         self.missing: list[int] = []   # pages that could not be downloaded (the snapshot is then INCOMPLETE)
@@ -139,6 +140,7 @@ class Catalog:
             else:
                 first = self.client.products(1)
                 self._pages = {1: extract_items(first)}
+                self.truncated = extract_last_page(first) > self.max_pages
                 self.last_page = min(extract_last_page(first), self.max_pages)
                 meta = first.get("meta") if isinstance(first, dict) and isinstance(first.get("meta"), dict) else {}
                 self.expected_total = int(meta["total"]) if str(meta.get("total", "")).isdigit() else None
@@ -160,7 +162,7 @@ class Catalog:
                         products.append(p)
             if not products:
                 raise ValueError("empty catalogue")
-            self._index = {self._key(p): self._words(p) for p in products}
+            self._index = {p: self._words(p) for p in products}
             self.products = products
             self.state, self._loaded_at = "ready", time.time() - (self.ttl - 30 if self.missing else 0)  # incomplete: refresh in ~30s
             if self.missing:
@@ -191,7 +193,7 @@ class Catalog:
         return strong, weak
 
     def words_of(self, p: Product) -> tuple[set[str], set[str]]:
-        return self._index.get(self._key(p)) or self._words(p)
+        return self._index.get(p) or self._words(p)
 
     def score(self, queries: list[str], p: Product) -> float:
         """0..1: best fraction of a query's words found in the product's name/brand/category path (full weight)
@@ -210,14 +212,29 @@ class Catalog:
         return best
 
     def path_matches(self, text: str) -> set[str]:
-        """Category/subcategory/subsubcategory paths whose names contain every word of `text`."""
+        """Match hierarchy components, never flatten a requested child into its parent.
+
+        A path 'mixed shelf > phones' must actually have a phones component. A
+        compatibility category ('holders for phones') is not the phone category.
+        """
+        from agent.relevance import contains, head_matches, mixed
+        requested = [s.strip() for s in text.split(">") if s.strip()]
+        if len(requested) > 1:
+            out = set()
+            for path in {p.path for p in self.products if p.path}:
+                parts = path.split(" > ")
+                if any(all(contains(a, b) and contains(b, a) for a, b in zip(requested, parts[i:]))
+                       for i in range(len(parts) - len(requested) + 1)):
+                    out.add(path)
+            return out
         want = [_variants(w) for w in tokens(text) if w not in _STOP and len(w) >= 2]
         if not want:
             return set()
         out = set()
         for path in {p.path for p in self.products if p.path}:
-            words = _expand(set(tokens(path)))
-            if all(_hit(words, v) for v in want):
+            parts = path.split(" > ")
+            if any((contains(text, part) and contains(part, text)) or
+                   (not mixed(part) and head_matches(text, part)) for part in parts):
                 out.add(path)
         return out
 

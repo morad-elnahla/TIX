@@ -10,7 +10,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import config
-from agent import guards, render
+from agent import guards, render, relevance
 from agent.state import Session
 from tix.catalog import Catalog
 from tix.client import TixAPIError, TixClient
@@ -20,9 +20,6 @@ log = logging.getLogger("tix.tools")
 
 MIN_SCORE = 0.5  # a candidate must match at least half of a query's words
 
-_MOBILE_INTENT = ("موبايل", "phone", "smartphone")
-_MOBILE_ACCESSORY = ("شاحن", "charger", "جراب", "كفر", "case", "سماعه", "سماعة", "headphone", "earbud", "سوار", "band")
-
 SCHEMAS = [
     {"type": "function", "function": {
         "name": "search_products",
@@ -30,6 +27,9 @@ SCHEMAS = [
                        "(id, name, brand, price, category path), which brands/price range match, and which categories the matches fall in, "
                        "so you can tell the product the customer means from look-alikes and re-search with `category`.",
         "parameters": {"type": "object", "properties": {
+            "product_types": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
+                              "description": "Precise requested product KIND, with Arabic/English aliases (not brands, compatible devices or parent departments). Keep unchanged on retries. Empty only for explicit broad browsing."},
+            "continue_search": {"type": "boolean", "description": "True for a follow-up refining previous shopping intent; preserve type and unspecified filters."},
             "queries": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
                         "description": "1-4 phrasings of the wanted product as the STORE might name it, Arabic and/or English. Omit to browse a category."},
             "category": {"type": "string", "description": "Restrict to a category/subcategory (words from a returned category path)."},
@@ -37,7 +37,7 @@ SCHEMAS = [
             "min_price": {"type": "number"}, "max_price": {"type": "number", "description": "EGP, e.g. 15 ألف -> 15000."},
             "sort": {"type": "string", "enum": ["relevance", "price_low", "price_high", "newest"]},
             "only_discounted": {"type": "boolean"},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 15}}}}},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 15}}, "required": ["product_types"]}}},
     {"type": "function", "function": {
         "name": "get_product_details",
         "description": "Real details of ONE product: description, features, stock, rating, return info, whether it has images/video.",
@@ -84,6 +84,12 @@ class TixTools:
 
     # ------------------------------------------------------------------ dispatch
     def run(self, name: str, args: dict, session: Session) -> dict:
+        if name == "search_products":
+            # Even invalid/error/empty searches supersede earlier evidence.
+            session.search_active, session.search_outcome = True, "error"
+            session.search_partial = False
+            session.search_verified = False
+            session.found, session.pending_cards, session.search_eligible = None, [], set()
         fn = {"search_products": self.search_products, "get_product_details": self.get_product_details,
               "compare_products": self.compare_products, "list_categories": self.list_categories}.get(name)
         if fn is None:
@@ -107,35 +113,57 @@ class TixTools:
                 return None
         with ThreadPoolExecutor(max_workers=len(queries)) as ex:
             results = list(ex.map(one, queries))
-        ok = any(r is not None for r in results)
+        ok = all(r is not None for r in results)
         return [p for r in results if r for p in r if p.name], ok
 
-    def _api_discounted(self) -> list[Product]:
+    def _api_discounted(self) -> tuple[list[Product], bool]:
         out: list[Product] = []
+        complete = False
         try:
             first = self.client.discounted(1)
+            complete = extract_last_page(first) <= config.MAX_PAGES
             out += [Product.from_raw(r) for r in extract_items(first)]
             for page in range(2, min(extract_last_page(first), config.MAX_PAGES) + 1):
                 out += [Product.from_raw(r) for r in extract_items(self.client.discounted(page))]
         except TixAPIError:
-            pass
-        return [p for p in out if p.name]
+            complete = False
+        return [p for p in out if p.name], complete
 
     def search_products(self, a: dict, s: Session) -> dict:
+        a = dict(a)
+        inferred = relevance.infer_types(s.user_text, self.catalog.products)
+        if (a.get("continue_search") or relevance.followup(s.user_text)) and not inferred:
+            a = {**s.last_search, **a}
         queries = [q.strip() for q in (a.get("queries") or []) if isinstance(q, str) and q.strip()][:4]
         if not queries and isinstance(a.get("query"), str) and a["query"].strip():  # tolerate a singular `query`
             queries = [a["query"].strip()]
         category, brand = str(a.get("category") or "").strip(), str(a.get("brand") or "").strip()
-        if not category:
-            category = self._infer_category(s.user_text)
         lo, hi = guards.to_number(a.get("min_price")), guards.to_number(a.get("max_price"))
         sort = a.get("sort") if a.get("sort") in ("price_low", "price_high", "newest") else None
         disc = bool(a.get("only_discounted"))
         limit = int(min(max(guards.to_number(a.get("limit")) or config.SEARCH_LIMIT, 1), 15))
-        if not (queries or category or brand or disc or sort):  # a bare sort = "cheapest / most expensive / newest in the whole store"
+        if not (queries or category or brand or disc or sort or a.get("product_types")):
             return {"error": "need_more_info", "hint": "Ask the customer what they are looking for."}
 
         cat_ok = self.catalog.ensure(block=True)
+        inferred = relevance.infer_types(s.user_text, self.catalog.products)
+        inferred_category = inferred[0] if inferred else ""
+        supplied_types = a.get("product_types", [])
+        supplied_types = [x.strip() for x in supplied_types if isinstance(x, str) and x.strip()][:4] if isinstance(supplied_types, list) else []
+        if not s.search_intent:
+            s.search_intent = relevance.choose_types(s.user_text, inferred, supplied_types)
+            # Legacy callers may invent a child name. Keep its noun/query intent
+            # through recovery instead of silently broadening to a department.
+            if not s.search_intent and category and not self.catalog.path_matches(category) and queries:
+                s.search_intent = queries
+        types = s.search_intent
+        if not category and inferred_category:
+            category = inferred_category
+        s.last_search = {k: v for k, v in {"queries": queries, "category": category, "brand": brand,
+                         "min_price": lo, "max_price": hi, "sort": sort, "only_discounted": disc or None,
+                         "product_types": types}.items() if v is not None and v != "" and v != []}
+        reliable = (cat_ok and not self.catalog.missing and not self.catalog.truncated
+                    and (self.catalog.expected_total is None or self.catalog.expected_total == len(self.catalog.products)))
         scored: dict = {}  # key -> (score, Product)
         weak: dict = {}    # key -> (score, Product): partial matches, only used when nothing better exists
         api_ok = False
@@ -148,17 +176,24 @@ class TixTools:
                     elif sc > 0:
                         weak[Catalog._key(p)] = (sc, p)
             live, api_ok = self._api_search(queries)
-            by_id = {p.id: p for p in self.catalog.products} if cat_ok else {}
+            reliable = reliable and api_ok
             for p in live:
                 k = Catalog._key(p)
                 if k not in scored:
-                    p = by_id.get(p.id, p)  # prefer the snapshot copy: it carries the full category path
-                    scored[k] = (max(self.catalog.score(queries, p), MIN_SCORE) if cat_ok else 0.6, p)
+                    # Live identity/price wins; do not overwrite it with stale memory.
+                    sc = self.catalog.score(queries, p)
+                    if sc >= MIN_SCORE:
+                        scored[k] = (sc, p)
+                else:
+                    sc = self.catalog.score(queries, p)
+                    scored.pop(k)
+                    if sc >= MIN_SCORE:
+                        scored[k] = (sc, p)
         else:  # browsing: a category, a brand, discounts, or "what's new"
             pool: list[Product] = []
             if disc:
-                pool = self._api_discounted()
-                api_ok = bool(pool)
+                pool, api_ok = self._api_discounted()
+                reliable = reliable and api_ok
             if cat_ok:
                 pool += self.catalog.products
             elif not pool:
@@ -174,14 +209,17 @@ class TixTools:
             paths = self.catalog.path_matches(category)
             if not paths:
                 return {"error": "unknown_category", "hint": "No category matches that. Pick from these or use list_categories.",
-                        "categories": [r["category"] for r in self.catalog.tree(0)][:20]}
+                        "categories": [r["category"] for r in self.catalog.tree(0)][:20],
+                        "paths": sorted({p.path for p in self.catalog.products if
+                                         not types or relevance.type_matches(p, types)})[:20]}
             # The cached snapshot can be stale or partial, so a category is also read LIVE from the API: products the
             # snapshot lacks (new, or on a page that failed to download) are added if they fit the request's words.
-            for p in self._live_category_products(paths):
+            live_category, listing_ok = self._live_category_products(paths)
+            reliable = reliable and listing_ok
+            for p in live_category:
                 k = Catalog._key(p)
-                if k in scored:
-                    continue
                 sc = self.catalog.score(queries, p) if queries else 1.0
+                scored.pop(k, None)
                 if sc >= MIN_SCORE:
                     scored[k] = (sc, p)
                     live_ids.add(k)
@@ -194,15 +232,18 @@ class TixTools:
         if paths:
             kept = []
             for sc, p in items:
-                # A product filed only at the parent level (its deepest category is not in the payload) is kept when the customer
-                # narrows to a child of that parent, e.g. an Android phone whose list entry lacks "Android phones". Products that
-                # DO name a different deepest category are excluded; the model sees every kept product's real path.
-                ok = p.path in paths or (bool(p.path) and not p.subsubcategory and any(q.startswith(p.path + " > ") for q in paths))
+                # Missing child taxonomy is uncertainty, never proof of membership.
+                ok = p.path in paths
                 if ok:
                     kept.append((sc, p))
                 else:
                     outside[p.path or "—"] = outside.get(p.path or "—", 0) + 1
             items = kept
+        # Every retrieval source must pass this same identity gate.
+        def relevant(p):
+            return (not types or relevance.type_matches(p, types)) and (not paths or p.path in paths)
+
+        items = [(sc, p) for sc, p in items if relevant(p)]
         # A stale/incomplete snapshot or a weak live search can miss an in-budget item.
         # Only when the strict result is empty, retry through the store's price filter
         # and apply the same category/brand checks below; this avoids showing accessories.
@@ -210,41 +251,24 @@ class TixTools:
                         if (not brand or guards.brand_matches(p, brand)) and guards.within_budget(p, lo, hi)]
         if not eligible_now and category and (lo is not None or hi is not None):
             fallback, fallback_ok = self._browse_without_snapshot(lo, hi)
+            reliable = reliable and fallback_ok
             if fallback_ok:
                 for p in fallback:
-                    if paths and not (p.path in paths or (bool(p.path) and not p.subsubcategory
-                                                           and any(q.startswith(p.path + " > ") for q in paths))):
+                    scored.pop(Catalog._key(p), None)
+                    if not relevant(p):
                         continue
-                    sc = self.catalog.score(queries, p) if queries and cat_ok else (0.6 if queries else 1.0)
+                    sc = self.catalog.score(queries, p) if queries else 1.0
                     if queries and sc < MIN_SCORE:
                         continue
-                    scored.setdefault(Catalog._key(p), (sc, p))
+                    scored[Catalog._key(p)] = (sc, p)
                 items = [(sc, p) for sc, p in scored.values()
                          if p in guards.hide_test_products([p], s.user_text)
-                         and (not paths or p.path in paths or (bool(p.path) and not p.subsubcategory
-                                                               and any(q.startswith(p.path + " > ") for q in paths)))
+                         and relevant(p)
                          and (not brand or guards.brand_matches(p, brand))
                          and guards.within_budget(p, lo, hi)]
                 if items:
                     log.info("search fallback recovered %d products from price filter", len(items))
-        eligible_now = [(sc, p) for sc, p in items
-                        if (not brand or guards.brand_matches(p, brand)) and guards.within_budget(p, lo, hi)]
-        if not eligible_now and category and paths and s.seen:
-            # The customer may already have seen a valid product earlier in this
-            # conversation. Never turn that confirmed product into "not found"
-            # just because a later live request or stale snapshot missed it.
-            recovered = []
-            for p in s.seen.values():
-                in_category = p.path in paths or (bool(p.path) and not p.subsubcategory
-                                                  and any(q.startswith(p.path + " > ") for q in paths))
-                matches_words = not queries or self.catalog.score(queries, p) >= MIN_SCORE
-                if (in_category and matches_words and p in guards.hide_test_products([p], s.user_text)
-                        and (not brand or guards.brand_matches(p, brand)) and guards.within_budget(p, lo, hi)):
-                    recovered.append(p)
-            if recovered:
-                items = [(1.0, p) for p in recovered]
-                s.remember(recovered)
-                log.info("search recovered %d products already confirmed in this session", len(recovered))
+        # Historical products are context, not current availability evidence.
         stages["after_category"] = len(items)
         if disc:
             items = [(sc, p) for sc, p in items if p.has_discount]
@@ -264,13 +288,19 @@ class TixTools:
             uniq.setdefault(Catalog._key(p), (sc, p))
         items = list(uniq.values())
         products = [p for _, p in items]
-        s.last_search = {k: v for k, v in {"queries": queries, "category": category, "brand": brand, "min_price": lo,
-                                           "max_price": hi, "sort": sort, "only_discounted": disc or None}.items() if v}
         for v in (lo, hi):
             if v is not None:
                 s.allowed_prices.add(float(v))
 
-        out: dict = {"total": len(products)}
+        s.search_outcome = "matches" if products else ("empty" if reliable else "uncertain")
+        s.search_partial = not reliable
+        if not reliable:
+            s.degraded = True
+        out: dict = {"total": len(products), "search_status": s.search_outcome, "partial": not reliable}
+        if not reliable:
+            out["coverage_note"] = "Some sources failed or are incomplete. Do not claim store-wide absence or completeness."
+        logging.getLogger("tix.search_audit").info("search outcome=%s partial=%s candidates=%d accepted=%d type_constrained=%s",
+                                                 s.search_outcome, not reliable, pool_n, len(products), bool(types))
         if outside:  # matches that the category filter excluded: the model must not claim "that's all we have" blindly
             out["outside_category"] = [{"path": k, "count": v} for k, v in sorted(outside.items(), key=lambda kv: -kv[1])[:4]]
         if not products:
@@ -279,11 +309,10 @@ class TixTools:
             # (category, brand, budget, discounts) so the model can judge them by category path.
             near = [(sc, p) for sc, p in weak.values()
                     if p in guards.hide_test_products([p], s.user_text)
-                    and (not paths or p.path in paths) and (not disc or p.has_discount)
+                    and relevant(p) and (not disc or p.has_discount)
                     and (not brand or guards.brand_matches(p, brand)) and guards.within_budget(p, lo, hi)]
             if near:
                 near = [p for _, p in sorted(near, key=lambda t: -t[0])[:5]]
-                s.remember(near)
                 out["near_matches"] = [_compact(p) for p in near]
             if category and cat_ok:  # tell the model what DOES exist there, so it can answer "no X, but we have Y" truthfully
                 pool_cat = [p for p in guards.hide_test_products(self.catalog.products, s.user_text) if p.path in self.catalog.path_matches(category)]
@@ -304,7 +333,7 @@ class TixTools:
                 brands = sorted({p.brand for _, p in by_brand if p.brand})[:12]
                 out["note"] = f"No matching product of brand '{brand}'. Brands that do match: {', '.join(brands) or 'none'}."
             elif not pool_n:
-                out["note"] = "Nothing in the store matches. Try other phrasings, or list_categories to see what exists."
+                out["note"] = "No verified matches in the checked results. Try other phrasings, or list_categories."
             else:
                 out["note"] = "Nothing matches these filters together."
             if near:
@@ -315,7 +344,9 @@ class TixTools:
         shown = ordered[:limit]
         s.remember(shown)
         # what this turn found, so an LLM failure later in the turn cannot throw valid results away (see SalesAgent)
-        s.found = (shown, bool(category) or len({p.path for p in products}) == 1)
+        s.search_eligible = {p.id for p in shown if p.id is not None}
+        s.found = (shown, bool(types) or (not queries and bool(category or brand or disc or sort))
+                   or len({p.path for p in products}) == 1)
         out["products"] = [_compact(p) for p in shown]
         brands: dict[str, int] = {}
         for p in products:
@@ -355,23 +386,7 @@ class TixTools:
                     out.append(groups[k].pop(0))
         return out
 
-    @staticmethod
-    def _infer_category(user_text: str) -> str:
-        """Turn an explicit mobile-shopping intent into a category constraint.
-
-        The model may search for the brand only (e.g. ``xiaomi``), which otherwise
-        lets watches and fitness bands pass the brand and budget filters. This is
-        deliberately narrow: it only infers phones, and leaves other categories to
-        the model's tool arguments.
-        """
-        text = guards.normalize(user_text)
-        if not any(word in text for word in _MOBILE_INTENT):
-            return ""
-        if any(word in text for word in _MOBILE_ACCESSORY):
-            return ""
-        return "موبايلات"
-
-    def _live_category_products(self, paths: set[str]) -> list[Product]:
+    def _live_category_products(self, paths: set[str]) -> tuple[list[Product], bool]:
         """Live listing (GET /api/subcategory/{id}/products) of the subcategories behind `paths`. Missing names are filled from
         the snapshot so the products have a category path. Never raises: on API trouble the snapshot alone is used."""
         subs: dict[int, tuple[str, str]] = {}
@@ -379,14 +394,17 @@ class TixTools:
             if p.path in paths and p.subcategory_id is not None:
                 subs.setdefault(p.subcategory_id, (p.category, p.subcategory))
 
-        def fetch(sid: int) -> list[Product]:
+        def fetch(sid: int):
             rows = []
+            complete = True
             try:
                 first = self.client.subcategory_products(sid)
+                complete = extract_last_page(first) <= config.MAX_PAGES
                 rows += extract_items(first)
                 for page in range(2, min(extract_last_page(first), config.MAX_PAGES) + 1):
                     rows += extract_items(self.client.subcategory_products(sid, page))
             except TixAPIError:
+                complete = False
                 log.info("live listing of subcategory %s unavailable", sid)
             cat, sub = subs[sid]
             out = []
@@ -394,13 +412,14 @@ class TixTools:
                 p = Product.from_raw(raw)
                 if p.name:
                     out.append(dataclasses.replace(p, category=p.category or cat, subcategory=p.subcategory or sub))
-            return out
+            return out, complete
 
         sids = list(subs)[:3]
         if not sids:
-            return []
+            return [], True
         with ThreadPoolExecutor(max_workers=len(sids)) as ex:
-            return [p for batch in ex.map(fetch, sids) for p in batch]
+            batches = list(ex.map(fetch, sids))
+        return [p for batch, _ in batches for p in batch], len(subs) <= 3 and all(ok for _, ok in batches)
 
     def _browse_without_snapshot(self, lo, hi) -> tuple[list[Product], bool]:
         out: list[Product] = []
@@ -410,9 +429,9 @@ class TixTools:
             out += [Product.from_raw(r) for r in extract_items(first)]
             for page in range(2, min(extract_last_page(first), config.MAX_PAGES) + 1):
                 out += [Product.from_raw(r) for r in extract_items(self.client.filter(page, **params))]
-            return [p for p in out if p.name], True
+            return [p for p in out if p.name], extract_last_page(first) <= config.MAX_PAGES
         except TixAPIError:
-            return [p for p in out if p.name], bool(out)
+            return [p for p in out if p.name], False
 
     # ------------------------------------------------------------------ details / compare
     def _details(self, pid: int, s: Session) -> dict | None:
