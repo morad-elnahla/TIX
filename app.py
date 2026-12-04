@@ -16,14 +16,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname
 st.set_page_config(page_title="TIX", page_icon="🛒", layout="wide")
 
 
-@st.cache_resource(show_spinner=False)
-def get_agent() -> SalesAgent:
-    """Share the agent and its client for resolving canonical product pages."""
+@st.cache_resource(show_spinner=False, max_entries=1)
+def get_agent(class_revision: int) -> SalesAgent:
+    """Reuse one agent until Streamlit reloads its class after a code update."""
     return SalesAgent()
 
 
 styles.render_store_page(st)
 st.html(styles.FAB_HTML)
-agent = get_agent()
+agent = get_agent(id(SalesAgent))
 render_chat(agent)
 st.html(styles.widget_js(st.session_state.get("tix_trial_anon_id")), unsafe_allow_javascript=True)
