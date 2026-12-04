@@ -64,7 +64,7 @@ body.tix-full .st-key-chat_panel {
 .st-key-chat_panel .row { margin: 8px 0 13px !important; align-items: flex-start !important; gap: 9px !important; }
 .st-key-chat_panel .row .av { display: block !important; flex: 0 0 30px !important; width: 30px !important; height: 30px !important; border-radius: 50% !important; }
 .st-key-chat_panel .row .av.u {
-  background: #f2f3f5 !important; border: 1px solid #e9eaed !important;
+  background-color: #f2f3f5 !important; border: 1px solid #e9eaed !important;
 }
 .st-key-chat_panel .row .bubble {
   max-width: 87% !important; padding: 11px 14px !important;

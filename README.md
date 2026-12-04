@@ -2,6 +2,8 @@
 
 <img src="docs/assets/tix-banner.svg" width="100%" alt="TIX — AI Shopping Assistant">
 
+[![Try Live Demo](https://img.shields.io/badge/Try%20Live%20Demo-D71935?style=for-the-badge&logo=streamlit&logoColor=white)](https://tix0sales0agent.streamlit.app/)
+
 **A shopping conversation in Egyptian Arabic, grounded in the TIX Egypt catalog.**
 
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-222222?logo=python&logoColor=white)](requirements.txt)
