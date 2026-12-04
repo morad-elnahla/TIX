@@ -207,7 +207,8 @@ WIDGET_JS = """
       if (productLink) {
         // Streamlit strips target from st.html anchors. Restore it on the
         // trusted user click so the storefront opens outside the app frame.
-        productLink.target = '_top';
+        productLink.target = window === window.parent ? '_self' : '_blank';
+        productLink.rel = 'noopener noreferrer';
         return;
       }
       const fav = e.target.closest('button[data-tix-fav]');

@@ -169,7 +169,7 @@ def test_header_is_symmetric_with_close_and_new_chat_at_equal_widths():
 def test_widget_js_binds_once_opens_by_default_and_scrolls_to_the_newest_message():
     from ui import styles
     js = styles.WIDGET_JS
-    assert "window.parent" not in js and "window.top" not in js
+    assert "window.parent.document" not in js and "window.top.document" not in js
     assert "__tixBound" in js and "#tix-fab" in js and "#tix-close" in js and "tix-open" in js and "scrollTop" in js
 
 
