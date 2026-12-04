@@ -203,6 +203,13 @@ WIDGET_JS = """
       if (empty) empty.hidden = found !== 0;
     });
     d.addEventListener('click', function (e) {
+      const productLink = e.target.closest('a[data-tix-product-link]');
+      if (productLink) {
+        // Streamlit strips target from st.html anchors. Restore it on the
+        // trusted user click so the storefront opens outside the app frame.
+        productLink.target = '_top';
+        return;
+      }
       const fav = e.target.closest('button[data-tix-fav]');
       if (fav) {
         e.preventDefault();
