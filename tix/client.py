@@ -1,7 +1,9 @@
 """The only place that talks HTTP to TIX."""
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
@@ -52,9 +54,19 @@ class TixClient:
             response = requests.get(f"{config.TIX_SITE_URL}/sitemap.xml", timeout=self.timeout)
             response.raise_for_status()
             root = ET.fromstring(response.content)
+            if root.tag.split("}")[-1] != "urlset":
+                raise ET.ParseError("Expected a storefront URL set")
         except (requests.RequestException, ET.ParseError) as exc:
             log.warning("Storefront sitemap unavailable (%s)", type(exc).__name__)
-            return {}
+            # Some hosting networks cannot fetch the public storefront. Use its
+            # checked-in published links only for IDs still present in the live API.
+            path = Path(__file__).resolve().parents[1] / "data" / "storefront-links.json"
+            try:
+                snapshot = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
+            return {int(pid): url for pid, value in snapshot.items()
+                    if pid.isdecimal() and (url := storefront_url(value, int(pid)))}
         links = {}
         for node in root.findall("{*}url/{*}loc"):
             candidate = (node.text or "").strip()

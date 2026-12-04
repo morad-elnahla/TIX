@@ -18,7 +18,7 @@ st.set_page_config(page_title="TIX", page_icon="🛒", layout="wide")
 
 @st.cache_resource(show_spinner=False)
 def get_agent() -> SalesAgent:
-    """Share chat resources. The first shopping turn initializes the catalog index."""
+    """Share the agent and its catalog of API products enriched with storefront links."""
     return SalesAgent()
 
 
