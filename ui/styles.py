@@ -183,12 +183,11 @@ WELCOME_HTML = ('<section class="tix-welcome" dir="rtl">'
 TYPING_HTML = ('<div class="row a"><div class="bubble a typing"><span></span><span></span><span></span></div>'
                '<div class="av a"></div></div>')
 
-# Runs inside the (same-origin) components iframe on EVERY render: binds ONE delegated click listener on the parent page (open/close,
-# open by default on the first visit) and scrolls the message area to the newest message (Streamlit does not do that by itself).
+# st.html runs in the Streamlit document, including when the app is embedded.
 WIDGET_JS = """
 <script>
 (function () {
-  const w = window.parent, d = w.document;
+  const w = window, d = document;
   if (!w.__tixBound) {
     w.__tixBound = true;
     try { if (w.sessionStorage.getItem('tixOpen') !== '0') d.body.classList.add('tix-open'); } catch (e) { d.body.classList.add('tix-open'); }
