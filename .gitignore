@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -6,5 +8,24 @@ __pycache__/
 venv/
 *.zip
 .cache/
+data/trial_usage.sqlite3*
+
+# Runtime catalogue/index and diagnostics
+*.log
+*.tmp
+data/snapshots/
+data/snapshot*.json
+data/embeddings/
+data/embedding-cache/
+data/owner-reports/*.csv
+outputs/
+eval/results/
 
 .streamlit/secrets.toml
+
+.release-staging/
+*.sqlite*
+*.db
+*.db-*
+data/owner-reports/
+PRIVATE_SETUP_README.txt

@@ -1,0 +1,21 @@
+{
+  "__meta__": {"stub": true},
+  "238": {
+    "source_hash": "63da5047477f448996beae11b992cba8048ef716e899aad2cc28afb2a9afd7e3",
+    "aliases": ["شاحن ايفون 40 واط", "محول طاقة ابل", "Apple 40W power adapter"],
+    "kind": "محول طاقة",
+    "audience": ""
+  },
+  "441": {
+    "source_hash": "95983195dbdd1202ec5569c49f5e1b5b6d036e97e3d2c8e777603eb3cebe4a20",
+    "aliases": ["شاحن ايفون", "محول طاقة ابل", "Apple USB-C power adapter"],
+    "kind": "محول طاقة",
+    "audience": ""
+  },
+  "1351": {
+    "source_hash": "75ca3f5e86ddc6eaa9b29e3249ed09d81bf2c1fa94f43ed1d303dd4944cf572d",
+    "aliases": ["طقم ملابس نسائي", "طقم حريمي", "women's clothing set"],
+    "kind": "طقم",
+    "audience": "women"
+  }
+}

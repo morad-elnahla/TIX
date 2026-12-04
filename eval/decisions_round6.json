@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "owner_decisions": {
+    "expect_absent_rule": "response_absent is true OR the reply explicitly says the requested item is unavailable; forbidden ids and paths still fail independently",
+    "reason": "Owner rule: unavailable plus real alternatives is valid for items the store does not carry, such as phones.",
+    "explicit_unavailable_case_ids": [
+      "seed-017",
+      "seed-019"
+    ]
+  },
+  "decisions": [
+    {
+      "id": "seed-017",
+      "review_status": "approved",
+      "expect_absent": true,
+      "decision_reason": "Unavailable reply with real phone-holder alternatives is valid."
+    },
+    {
+      "id": "seed-019",
+      "review_status": "approved",
+      "expect_absent": true,
+      "decision_reason": "Unavailable iPhone reply with real Apple-accessory alternatives is valid."
+    }
+  ]
+}

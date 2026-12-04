@@ -21,6 +21,9 @@ class _Slot:
     def markdown(self, body, **kw):
         self.st.events.append(("markdown", body, tuple(self.st.stack)))
 
+    def html(self, body, **kw):
+        self.st.events.append(("markdown", body, tuple(self.st.stack)))
+
 
 class FakeSt:
     def __init__(self, typed=None):
@@ -31,6 +34,9 @@ class FakeSt:
         return _Ctx(self, key)
 
     def markdown(self, body, **kw):
+        self.events.append(("markdown", body, tuple(self.stack)))
+
+    def html(self, body, **kw):
         self.events.append(("markdown", body, tuple(self.stack)))
 
     def button(self, label, key=None, on_click=None, args=(), **kw):

@@ -1,204 +1,85 @@
-<div align="center">
+# TIX — AI Shopping Assistant
 
-<br>
+TIX helps shoppers explore the TIX Egypt catalog in Egyptian Arabic. Open the floating chat, choose a budget or offers shortcut, or type a question. Adjust the budget, switch from men's to women's clothing, or ask for details about the second product in the last list.
 
-[![Typing SVG](https://readme-typing-svg.demolab.com?font=Syne&weight=750&size=36&pause=1000&color=AD6434&center=true&vCenter=true&width=800&lines=TIX+Sales+Agent+%F0%9F%9B%8D%EF%B8%8F;Egyptian-Arabic+Shopping+Assistant;Tool+Calling+%C2%B7+Live+API+%C2%B7+Hybrid+Retrieval)](https://tix0sales0agent.streamlit.app/)
+## How a turn works
 
-<br>
+1. Streamlit associates the conversation with a browser or signed-in identity. FastAPI accepts a stable customer ID from a trusted storefront backend. The agent reserves a daily question before running the shopping pipeline.
+2. Greetings and numbered product references have deterministic paths. For shopping requests, the understanding stage extracts category, audience, budget and sort intent. The session carries those preferences and displayed product IDs into subsequent turns.
+3. Hybrid retrieval combines lexical matching and multilingual embeddings. Filters and relevance checks narrow the catalog candidates. The response stage uses catalog facts, and the application renders the result cards.
+4. Groq tries the primary key and then the optional backup within the configured model order. Rate-limited lanes cool down. Rejected credentials are skipped until the client restarts. Temporary provider failures release the reserved question.
 
-[![Python](https://img.shields.io/badge/Python-3.10+-AD6434?style=for-the-badge&logo=python&logoColor=white&labelColor=1e2327)](https://python.org)
-[![Streamlit](https://img.shields.io/badge/Streamlit-Live-AD6434?style=for-the-badge&logo=streamlit&logoColor=white&labelColor=1e2327)](https://tix0sales0agent.streamlit.app/)
-[![Tool Calling](https://img.shields.io/badge/Tool_Calling-Orchestration-AD6434?style=for-the-badge&labelColor=1e2327)](#-how-it-works)
-[![Groq](https://img.shields.io/badge/Groq-LLM-AD6434?style=for-the-badge&logo=groq&logoColor=white&labelColor=1e2327)](https://groq.com)
-[![TIX API](https://img.shields.io/badge/TIX_API-Live_Catalog-AD6434?style=for-the-badge&labelColor=1e2327)](#-how-it-works)
+## Catalog and product cards
 
-<br>
+The TIX API supplies product names, media and prices. The card builder computes the percentage reduction from the current and previous prices. An explicit product detail URL on the configured storefront makes the card, image and **عرض المنتج** action a same-tab link. An item with no eligible URL displays **غير متاح**. A catalog ID or slug alone is insufficient.
 
-> **Tell it your budget and what you need. Get a few real products from the TIX catalog — in Egyptian Arabic.**
+The catalog refreshes on demand after its TTL. A failed refresh retains the previous usable snapshot. Changed records invalidate the retrieval index, and unchanged records reuse it. A trusted backend can also request an API refresh after a catalog update. Stock and pricing depend on what the upstream endpoints expose and when the snapshot refreshes.
 
-> **No hardcoded products. No made-up prices. Every answer comes from the TIX API.**
+## Daily allowance
 
-<br>
+Each identity gets **10 successful questions per Cairo calendar day**. The remaining count appears below the composer. A greeting costs one question, as does a shopping request that uses several model calls. The eleventh question stops before retrieval or provider calls. New chat clears conversation context while keeping the same allowance.
 
-| 🕸️ Orchestration | ⚡ LLM | 🛒 Source of Truth | 🔎 Retrieval | 🗣️ Language | 🖥️ UI |
-|:-----------------:|:------:|:------------------:|:------------:|:-----------:|:-----:|
-| **Tool-calling loop** | **Groq** (model configurable) | **TIX API (live)** | **Hybrid: cached catalog + live search + lexical matching** | **Egyptian Arabic · Arabic/English mix** | **Streamlit** |
+SQLite stores daily usage and in-flight reservations. For an API retry, send the same optional `request_id` with the same customer identity. A duplicate accepted request returns HTTP 409. Streamlit's anonymous cookie survives ordinary refreshes and reconnects. Clearing cookies or using another browser or device can create a new allowance. For account-level enforcement, the storefront backend must authenticate the user and supply the stable `user_id`. Without it the API uses `session_id`.
 
-<br>
+## Local setup
 
-### [🚀 Try the Live App →](https://tix0sales0agent.streamlit.app/)
+Use Python 3.12 (the Docker and CI version). From the project root on Windows:
 
-</div>
-
----
-
-## ✦ App Preview
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="photo/1.png" width="100%" alt="TIX Sales Agent — screenshot 1">
-    </td>
-    <td width="50%" align="center">
-      <img src="photo/2.png" width="100%" alt="TIX Sales Agent — screenshot 2">
-    </td>
-  </tr>
-</table>
-
----
-
-## ✦ What is This?
-
-Shopping on a big catalog usually means scrolling, filtering, and guessing keywords. **TIX Sales Agent** replaces that with a conversation.
-
-A customer types the way they actually talk — *"ميزانيتي 300 جنيه وعايز حاجة للشعر"* — and the agent figures out what they need, finds matching products in the **TIX catalog**, and recommends a few real options with the real price and discount, like a good sales assistant would.
-
-The LLM is the **conversational brain**. The TIX API is the **only source of product truth**; a refreshed catalogue snapshot speeds up matching, while live search and category listings fill gaps. The agent never recommends a product, price, or brand that didn't come back from the API, and it remembers the conversation, so follow-ups like *"غالي أوي، في أرخص؟"* just work.
-
----
-
-## ✦ Example
-
-> *Illustrative conversation — real answers always depend on the live catalog at that moment.*
-
-```
-Customer : ميزانيتي 300 جنيه وعايز حاجة للشعر
-Agent    : شامبو نيزورال 2% المضاد للقشرة – 80 جنيه – مضاد قشرة
-           شامبو Eva بالألوفيرا وزيت الأرجان – 80 جنيه – ترطيب
-           تحب تشتري أي واحد منهم ولا محتاج حاجة تانية؟ 😊
-
-Customer : عايز نستله
-Agent    : للأسف مفيش منتجات نستله دلوقتي عندنا، تحب أدورلك على حاجة تانية؟
-```
-
----
-
-## ✦ How It Works
-
-| Step | What Happens |
-|:-----|:-------------|
-| **1. Understand** | The LLM reads the message together with the recent conversation — budget, preferences, and what was already shown |
-| **2. Call tools** | The LLM chooses when to search, browse a category, sort by price/newness, get details, or compare products |
-| **3. Retrieve** | Search combines the cached `/api/products` catalogue with the live search endpoint; category requests can also read live subcategory listings |
-| **4. Match & filter** | Lightweight lexical matching handles Arabic forms and spelling variants; deterministic filters enforce category, brand, budget, discounts, and hidden test products |
-| **5. Validate & answer** | Guards reject unverified prices, unknown product ids, and replies that contradict successful results; the agent then answers briefly and may attach real product cards |
-
----
-
-## ✦ Design Principles
-
-| Principle | What it means |
-|:----------|:--------------|
-| 🧠 **LLM as the brain** | Understanding, context, and tone come from the model, not from rule tables |
-| 🛒 **API as the truth** | Prices, discounts, stock, and categories come from the API; the catalogue snapshot is only a refreshable cache used to make matching faster |
-| 🚫 **Never hallucinate** | If it isn't in an API result, the agent doesn't say it |
-| 💬 **Remembers context** | Multi-turn conversation; follow-ups refer back to earlier turns |
-| 🌍 **Arabic-first, mixed-language friendly** | Handles Egyptian Arabic, English brand names, and both in one sentence |
-| 🧩 **Simple & maintainable** | A small tool-calling loop, focused modules, and deterministic guards instead of over-engineered graph nodes |
-
----
-
-## ✦ Project Structure
-
-```
-TIX/
-├── app.py                  ← Streamlit entry point
-├── chat_cli.py             ← Talk to the agent from the terminal
-├── config.py               ← Settings: model, API base URL, limits
-├── requirements.txt
-├── pytest.ini
-├── scenarios.txt           ← Conversation scenarios for manual checks
-│
-├── agent/                  ← Agent loop, prompts, guards, state, and rendering
-├── tix/                    ← TIX API layer (live catalog access)
-├── ui/                     ← Streamlit interface components
-├── tests/                  ← Automated tests
-├── docs/                   ← Documentation
-├── photo/                  ← README screenshots
-└── .streamlit/             ← Streamlit configuration
-```
-
----
-
-## ✦ Quick Start
-
-```bash
-# 1. Clone the repo
-git clone https://github.com/morad-elnahla/TIX.git
-cd TIX
-
-# 2. Create a virtual environment
-python -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
-```
-
-Create a `.env` file in the project root:
-
-| Key | Where to get it | Free tier? |
-|:----|:----------------|:----------:|
-| `GROQ_API_KEY` | <https://console.groq.com> | ✅ |
-
-```bash
-# 4. Run the web app
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 streamlit run app.py
-
-# …or chat in the terminal
-python chat_cli.py
 ```
 
-App opens at `http://localhost:8501`.
+Copy the example only on first setup. On Linux or macOS, activate with `source .venv/bin/activate` and copy with `cp -n .env.example .env`. Configure the following variables in the local environment or deployment secret store before starting the relevant service.
 
-> 🔒 **Never commit your `.env` file or paste API keys into source files.**
+| Setting | Purpose |
+| --- | --- |
+| `GROQ_API_KEY`, `GROQ_API_KEY_2` | Primary Groq credential and optional backup for model-assisted turns |
+| `API_KEY` | Private server-to-server credential required by FastAPI |
+| `TIX_BASE_URL`, `TIX_SITE_URL` | Catalog API origin and allowed storefront origin |
+| `TIX_ACCESS_TOKEN` | Optional catalog credential |
+| `CATALOG_REFRESH_TOKEN` | Additional secret for the catalog refresh endpoint |
+| `ALLOWED_ORIGINS` | Comma-separated CORS origins for the API |
+| `TRIAL_DB_PATH` | Persistent SQLite file, defaulting to `~/.tix/trial_usage.sqlite3` |
+| `TRIAL_DAILY_QUESTIONS`, `TRIAL_DAY_TIMEZONE` | Shipped allowance of 10 and day boundary in Africa/Cairo |
 
----
+## API and deployment
 
-## ✦ Run the Tests
-
-```bash
-pytest
+```sh
+uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
----
+Keep the API key on the trusted backend. Chat memory is process-local and resets on service restart. The default Compose service runs the API on port 8000. Enable the UI profile to serve Streamlit on port 8501 as well.
 
-## ✦ Deploy to Streamlit Cloud
-
-```
-1. Push the repo to GitHub
-2. Go to share.streamlit.io
-3. Connect the repo → main file: app.py → Deploy
-4. In app Settings → Secrets, add GROQ_API_KEY
+```sh
+docker compose --profile ui up --build -d
 ```
 
----
+Reuse the existing Compose project and its `tix-data` volume so both services see the same quota ledger. Back up the database before upgrades. The first build needs access to Python packages and the embedding model. Deployment and endpoint details are in the [runbook](docs/production-runbook.md) and [API guide](docs/API_CLIENT.md).
 
-## ✦ Roadmap
+## Testing
 
-- [ ] Cart & checkout through the TIX API (with customer sign-in and confirmation before every action)
-- [ ] Customer memory: favorites and past orders
-- [ ] Offers & coupons surfaced proactively in recommendations
-- [ ] Voice input for Egyptian Arabic
-- [ ] WhatsApp channel
+```sh
+python -m pytest -q
+python -m eval.retrieval --cassette latest --expansions data/expansions.json
+```
 
----
+The suite includes simulated provider failures, Cairo quota boundaries, parallel reservations, chat rendering, catalog refresh and conversation follow-ups. Retrieval evaluation uses the checked-in cases, catalog fixture and expansion data.
 
-## ✦ Troubleshooting
+## Project layout
 
-| Problem | Likely cause | Fix |
-|:--------|:-------------|:----|
-| `GROQ_API_KEY not found` | `.env` missing or empty | Create `.env` and add your key |
-| Slow replies or `429` errors | Groq free-tier rate limit | Wait a few seconds and retry, or switch to a lighter model in `config.py` |
-| "Product not found" for a brand you expect | The item isn't in the live catalog right now | The catalog changes constantly; this is expected behavior, not a bug |
-| `ModuleNotFoundError` on launch | Virtual env not activated | Re-activate `venv`, then run `pip install -r requirements.txt` |
+| Path | Responsibility |
+| --- | --- |
+| `app.py`, `ui/` | Streamlit storefront, chat, browser identity and brand assets |
+| `api.py`, `chat_cli.py` | HTTP and command-line entry points |
+| `agent/` | Conversation state, provider selection, shopping pipeline and quota |
+| `tix/` | Catalog client, parsing, snapshots and hybrid search index |
+| `config.py`, `.env.example` | Configuration and credential placeholders |
+| `tests/`, `eval/`, `data/expansions.json` | Regression tests, retrieval evaluation and catalog vocabulary |
 
----
+## Author
 
-<div align="center">
-
-Built by **[Morad Elnahla](https://github.com/morad-elnahla)**
-
-*TIX Agent — قوله عايز إيه وميزانيتك كام، وهو يرشحلك من المتجر لايف.* 🛍️
-
-</div>
+Maintained by [Morad Elnahla](https://github.com/morad-elnahla).

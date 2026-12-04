@@ -9,6 +9,7 @@ import html
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import config
 
@@ -118,6 +119,28 @@ def _brand(v: Any) -> str:
     return "" if b.strip().lower() in _NO_BRAND else b
 
 
+def storefront_url(value: Any, product_id: int | None) -> str | None:
+    """Accept an explicit detail link for this product on the configured storefront."""
+    if not isinstance(value, str) or product_id is None:
+        return None
+    value = value.strip()
+    if value.startswith("/") and not value.startswith("//"):
+        value = config.TIX_SITE_URL + value
+    try:
+        target, store = urlsplit(value), urlsplit(config.TIX_SITE_URL)
+        if (target.scheme not in {"http", "https"} or target.scheme != store.scheme
+                or target.netloc.lower() != store.netloc.lower() or target.username is not None):
+            return None
+        path = unquote(target.path)
+        if (not re.fullmatch(rf"/product/{int(product_id)}(?:/[^/]+)?/?", path)
+                or any(part in {".", ".."} for part in path.split("/"))
+                or "\\" in value or "\\" in path or any(ord(c) < 32 for c in value)):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return value
+
+
 @dataclass(frozen=True)
 class Product:
     id: int | None
@@ -138,6 +161,10 @@ class Product:
     subsubcategory_ids: tuple = ()
     images: tuple = ()  # absolute image URLs (list responses carry `images`)
     videos: tuple = ()  # absolute video URLs, when the payload has any
+    aliases: tuple[str, ...] = ()  # optional offline-cached LLM expansion phrases
+    audience: str = ""  # optional expansion label; used as a soft retrieval boost only
+
+    detail_url: str | None = None
 
     @property
     def image(self) -> str:
@@ -150,10 +177,9 @@ class Product:
 
     @property
     def search_text(self) -> str:
-        """What embeddings/lexical retrieval see: every real catalogue field, with category + subcategory kept
-        prominent because they often carry the meaning ("ملابس رجالي > تيشرتات") the product name lacks."""
-        where = self.path
-        parts = [self.name, self.brand, f"{where}" if where else "", self.short_description, self.description, self.keywords]
+        """Weighted document text; category path is indexed separately at lower weight."""
+        parts = ([self.name] * 3 + ([self.brand] * 2 if self.brand else []) +
+                 (list(self.aliases) * 2) + [self.short_description, self.description, self.keywords])
         return ". ".join(x for x in parts if x)[:600]
 
     @property
@@ -174,6 +200,8 @@ class Product:
                                     else raw.get("subsubcategory"))
         return cls(
             id=pid,
+            detail_url=next((url for field in ("product_url", "detail_url", "permalink", "url", "link")
+                             if (url := storefront_url(raw.get(field), pid))), None),
             name=label(raw.get("name")),
             price=price,
             price_before=before,
@@ -191,6 +219,8 @@ class Product:
             subsubcategory_ids=tuple(sub_ids),
             images=tuple(media_urls(raw.get("images") if raw.get("images") is not None else raw.get("image"))),
             videos=tuple(video_urls(raw)),
+            aliases=tuple(str(x) for x in raw.get("aliases", []) if isinstance(x, str))[:8],
+            audience=label(raw.get("audience")),
         )
 
 

@@ -7,3 +7,6 @@ textColor = "#111827"
 
 [server]
 runOnSave = false
+
+[client]
+toolbarMode = "minimal"

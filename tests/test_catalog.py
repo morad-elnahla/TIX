@@ -1,4 +1,5 @@
 import time
+import pytest
 
 from tix.catalog import Catalog
 from tix.schemas import Product
@@ -66,8 +67,69 @@ def test_spelling_variants_match_without_a_dictionary():
     assert c.score(["حبيب"], p[10]) == 0.0  # short words are never fuzzed
 
 
+def test_path_matches_cache_is_invalidated_after_snapshot_refresh():
+    first = [{"id": 1, "name": "shirt", "price_after": 10,
+              "category": {"id": 1, "name": "Clothing"},
+              "subcategory": {"id": 2, "name": "Shirts"}}]
+    client = FakeClient(first)
+    catalog = Catalog(client)
+    assert catalog.load()
+    assert catalog.path_matches("Shirts") == {"Clothing > Shirts"}
+    cached_version = catalog.version
+
+    client.catalog = [{"id": 2, "name": "milk", "price_after": 5,
+                       "category": {"id": 3, "name": "Food"},
+                       "subcategory": {"id": 4, "name": "Milk"}}]
+    assert catalog.load()
+
+    assert catalog.version > cached_version
+    assert catalog.path_matches("Shirts") == set()
+    assert catalog.path_matches("Milk") == {"Food > Milk"}
+    assert len(catalog._path_matches_cache) <= 4096
+
+
 def test_albaan_is_not_reduced_to_a_prefix_that_matches_pants():
     from tix.catalog import _hit, _variants
     from agent.guards import tokens
     assert not _hit(set(tokens("بانطلون جينز")), _variants("البان"))
     assert _hit(set(tokens("ألبان وأجبان حليب")), _variants("البان"))
+
+
+def test_tix_api_applies_a_per_call_deadline_to_the_http_timeout():
+    from tix.client import TixClient
+    class OKResponse:
+        status_code = 200
+        headers = {}
+        def json(self):
+            return {"ok": True}
+    class TimedHTTP:
+        timeout = None
+        def get(self, *args, **kwargs):
+            self.timeout = kwargs["timeout"]
+            return OKResponse()
+    client = TixClient(timeout=10, retries=0)
+    fake = TimedHTTP()
+    client._http = fake
+    assert client.get("/api/test", request_timeout=0.2) == {"ok": True}
+    assert 0 < fake.timeout <= 0.2
+
+
+def test_tix_api_circuit_breaker_stops_repeating_failed_requests_after_threshold():
+    import requests
+    from tix.client import TixClient, TixAPIError
+    class BrokenHTTP:
+        calls = 0
+        def get(self, *args, **kwargs):
+            self.calls += 1
+            raise requests.ConnectionError("offline")
+    client = TixClient(retries=0)
+    fake = BrokenHTTP()
+    client._http = fake
+    for _ in range(5):
+        try:
+            client.get("/api/test")
+        except TixAPIError:
+            pass
+    with pytest.raises(TixAPIError, match="circuit breaker is open"):
+        client.get("/api/test")
+    assert fake.calls == 5

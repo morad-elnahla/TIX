@@ -6,6 +6,7 @@ tools, filters, state, guards, failure handling. They do not and cannot measure 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from agent import guards
 
@@ -62,6 +63,28 @@ class FakeClient:
         self.live_fail = live_fail
         self.calls: list[tuple] = []
 
+    @classmethod
+    def from_real_fixture(cls, path=None):
+        """Load the scrubbed, offline real catalogue subset used by transcript regressions."""
+        path = Path(path) if path else Path(__file__).parent / "fixtures" / "snapshot_real.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        catalog = []
+        for row in rows:
+            parts = [x.strip() for x in row.get("category_path", "").split(">") if x.strip()]
+            raw = {"id": row["id"], "name": row["name"], "price": row.get("price"),
+                   "price_before": row.get("price_before", row.get("price")),
+                   "price_after": row.get("price"),
+                   "discount": 1 if row.get("discounted") else 0,
+                   "brand": {"name": row["brand"]} if row.get("brand") else None,
+                   "category": {"name": parts[0]} if parts else None,
+                   "subcategory": ({"id": row.get("sub_id"), "name": parts[1]}
+                                   if len(parts) > 1 else None),
+                   "subsubcategory": [{"name": name} for name in parts[2:]]}
+            catalog.append(raw)
+        client = cls(catalog)
+        client.snapshot_source_path = str(path.resolve())
+        return client
+
     def _chk(self, *call, search=False):
         from tix.client import TixAPIError
         self.calls.append(call)
@@ -78,7 +101,10 @@ class FakeClient:
         rows = [p for p in self.catalog + self.live_extra if (p.get("subcategory") or {}).get("id") == sid]
         return page(rows if page_no == 1 else [])
 
-    def discounted(self, page_no=1): self._chk("discounted"); return page([p for p in self.catalog if p["price_before"] != p["price_after"]])
+    def discounted(self, page_no=1):
+        self._chk("discounted")
+        return page([p for p in self.catalog if p.get("discount", 0) > 0 or
+                     p.get("price_before") != p.get("price_after")])
     def categories(self): self._chk("categories"); return page([{"id": 1, "name": "مشروبات"}])
     def search(self, q):
         self._chk("search", q, search=True)

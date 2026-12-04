@@ -6,7 +6,7 @@ import types
 import pytest
 
 import config
-from agent.llm import GroqLLM, LLMError, RateLimited, clean_content, parse_duration, retry_after_of
+from agent.llm import GroqLLM, LLMError, RateLimited, TransportError, clean_content, parse_duration, retry_after_of
 
 
 class HTTPErr(Exception):
@@ -112,6 +112,7 @@ def test_bad_key_fails_fast_with_a_clear_message():
 def test_think_blocks_are_stripped_and_no_key_raises_at_construction(monkeypatch):
     assert clean_content("<think>hidden</think>\nمرحبا") == "مرحبا"
     monkeypatch.setattr(config, "get_groq_key", lambda: "")
+    monkeypatch.setattr(config, "get_groq_keys", lambda: {})
     with pytest.raises(LLMError):
         GroqLLM()
 
@@ -145,7 +146,8 @@ def test_retry_after_header_and_message_hint_are_both_understood():
 def test_all_models_limited_with_a_short_wait_pauses_once_with_jitter_then_succeeds():
     g, sdk, clk = llm(HTTPErr(429, "x", {"retry-after": "2"}), HTTPErr(429, "x", {"retry-after": "3"}), resp("ok"))
     assert g.chat([], [])["content"] == "ok"
-    assert used(sdk) == [M1, M2, M1]  # after the pause only the model that recovered first is tried and len(clk.slept) == 1 and 2.0 < clk.slept[0] <= config.LLM_MAX_WAIT
+    assert used(sdk) == [M1, M2, M1]  # after the pause only the model that recovered first is tried
+    assert len(clk.slept) == 1 and 2.0 < clk.slept[0] <= 3.0
 
 
 def test_all_models_limited_with_a_long_wait_raises_ratelimited_without_sleeping_or_more_requests():
@@ -216,3 +218,73 @@ def test_everything_failing_raises_llmerror_with_bounded_requests(monkeypatch):
     with pytest.raises(LLMError):
         g.chat([], [])
     assert len(sdk.kwargs) == 4
+
+
+def test_transport_failures_are_distinct_but_programming_type_errors_are_preserved(monkeypatch):
+    monkeypatch.setattr(config, "LLM_RETRIES", 0)
+    class ReadTimeout(Exception):
+        pass
+    g, _, _ = llm(ReadTimeout("network timeout"), models=(M1,))
+    with pytest.raises(TransportError):
+        g.chat([], [])
+    g, _, _ = llm(TypeError("unexpected keyword argument"), models=(M1,))
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        g.chat([], [])
+
+
+def test_model_circuit_opens_after_three_transport_failures(monkeypatch):
+    monkeypatch.setattr(config, "LLM_RETRIES", 0)
+    g, sdk, _ = llm(*[HTTPErr(503) for _ in range(3)], models=(M1,))
+    for _ in range(3):
+        with pytest.raises(TransportError):
+            g.chat([], [])
+    with pytest.raises(TransportError, match="circuits are open"):
+        g.chat([], [])
+    assert len(sdk.kwargs) == 3
+
+
+def test_openai_compatible_provider_uses_configured_base_url_and_secret(monkeypatch):
+    import agent.llm as llm_module
+    captured = {}
+    class StubProvider:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+    monkeypatch.setattr(config, "LLM_PROVIDER", "openai-compatible")
+    monkeypatch.setattr(config, "OPENAI_COMPATIBLE_BASE_URL", "https://provider.example/v1")
+    monkeypatch.setattr(config, "get_secret", lambda name: "stub-secret")
+    monkeypatch.setattr(llm_module, "GroqLLM", StubProvider)
+    llm_module.create_provider()
+    assert captured["api_key"] == "stub-secret"
+    assert captured["base_url"] == "https://provider.example/v1"
+
+
+def test_provider_trace_keeps_finish_reason_and_completion_reasoning_tokens_per_stage_call():
+    from agent import trace
+    from agent.state import Session
+    response = resp("{\"intent\":\"search\"}")
+    response.choices[0].finish_reason = "length"
+    response.usage = types.SimpleNamespace(
+        prompt_tokens=80, completion_tokens=300,
+        completion_tokens_details=types.SimpleNamespace(reasoning_tokens=210))
+    g, _, _ = llm(response, models=(M1,))
+    turn = trace.begin_turn("trace metadata")
+    scope = trace.llm_call("respond")
+    try:
+        g.chat([], [], max_tokens=800, reasoning_effort="low")
+    finally:
+        trace.llm_call_end(scope)
+    details = turn.llm_summary()["call_details"]
+    assert details[0]["kind"] == "respond"
+    assert details[0]["responses"] == [{"finish_reason": "length", "completion_tokens": 300,
+                                         "reasoning_tokens": 210}]
+    assert details[0]["tokens_in"] == 80 and details[0]["tokens_out"] == 300
+    trace.end_turn(turn, Session())
+
+
+def test_two_key_auth_failure_fails_over_to_second_key():
+    primary = FakeSDK(HTTPErr(401, "invalid primary key"))
+    backup = FakeSDK(resp("backup answered"))
+    g = GroqLLM(models=[M1], clients={"key1": primary, "key2": backup})
+    assert g.chat([], [])['content'] == "backup answered"
+    assert len(primary.kwargs) == 1
+    assert len(backup.kwargs) == 1

@@ -1,23 +1,19 @@
-"""The sales agent: a tool-calling loop with a fail-closed relevance gate.
-
-    customer message -> LLM (sees history + what is on screen) -> [tool calls -> real TIX data -> LLM]* -> reply (+ cards)
-
-The conversational model decides when to call tools and how to search. Candidate
-identity is independently checked before display/fallback because real catalogue
-categories can be wrong. Deterministic code enforces constraints, IDs and prices;
-missing or invalid semantic verification cannot authorize product cards."""
+"""The v2 sales agent, backed by the catalogue index and structured response flow."""
 from __future__ import annotations
 
-import json
 import logging
-import re
+import threading
+import time
+from datetime import date
 
 import config
-from agent import guards, render
-from agent.llm import GroqLLM, LLMError, RateLimited
-from agent.prompts import SYSTEM, context_block
+from tix.index import IndexDegradedError
+from agent import guards, render, trace
+from agent.llm import LLMError, create_provider
+from agent.prompt_data import clean_model_reply
 from agent.state import Session
-from agent.tools import SCHEMAS, TixTools
+from agent.tools import TixTools
+from agent.trial import DuplicateQuestion, FREE_TRIAL_ENDED_AR, get_trial_store
 
 log = logging.getLogger("tix.agent")
 
@@ -31,7 +27,7 @@ class UnavailableLLM:
 
 def default_llm():
     try:
-        return GroqLLM()
+        return create_provider()
     except LLMError:
         return UnavailableLLM()
 
@@ -40,239 +36,221 @@ class SalesAgent:
     def __init__(self, tools: TixTools | None = None, llm=None):
         self.tools = tools or TixTools()
         self.llm = llm or default_llm()
+        self._v2 = None
+        self._warmup_lock = threading.RLock()
 
-    def warmup(self, block: bool = False) -> None:
-        self.tools.warmup(block)
+    def warmup(self, block: bool = True) -> bool:
+        with self._warmup_lock:
+            started = time.perf_counter()
+            from agent.orchestrator import V2Orchestrator
+            if self._v2 is None:
+                self._v2 = V2Orchestrator(self.tools, self.llm)
+            ready = self._v2.warmup()
+            index = self._v2.index.current
+            info = index.retriever_info() if index else {"embedder": "initializing"}
+            breakdown = getattr(self._v2, "warmup_breakdown_ms", {})
+            log.info("agent warm-up %s in %.3fs; embedder=%s; stages_ms=%s",
+                     "complete" if ready else "incomplete",
+                     time.perf_counter() - started, info.get("embedder", "unknown"), breakdown)
+            return ready
+    @property
+    def ready(self) -> bool:
+        if self._v2 is None or not self.tools.catalog.ready:
+            return False
+        index = self._v2.index.current
+        return bool(index and index.retriever_info().get("embedding_active"))
 
     # ------------------------------------------------------------------ public
-    def run(self, user_text: str, session: Session) -> str:
+    def run(self, user_text: str, session: Session, *, request_id: str | None = None) -> str:
         """Answer one customer message. Appends the user + assistant turn (with product cards) to session.messages."""
-        user_text = (user_text or "").strip()
-        lang = render.detect_lang(user_text)
-        session.user_text, session.pending_cards, session.found = user_text, [], None
-        session.degraded = False
-        session.search_active, session.search_outcome = False, ""
-        session.search_partial = False
-        session.search_verified = False
-        session.search_intent, session.search_eligible = [], set()
+        current_version = self.tools.catalog.version
+        if session.reply_cache_catalog_version != current_version:
+            session.reply_cache.clear()
+            session.reply_cache_catalog_version = current_version
+        turn = trace.begin_turn((user_text or "").strip())  # diagnostics only (agent/trace.py): one JSON line per search
+        trial_store = None
+        trial_lease = None
+        trial_successful = False
+        quota_banner_appended = False
         try:
-            text = self._converse(user_text, session)
-        except RateLimited as e:
-            log.warning("LLM rate limited (retry in ~%.0fs): answering from what was already found", e.retry_after)
-            text = self._fallback(session, lang, "busy")
-        except LLMError as e:
-            log.warning("LLM failure: %s", e)
-            text = self._fallback(session, lang, "down")
-        except Exception:  # noqa: BLE001 - never leak a stack trace to a customer
-            log.exception("agent failure")
-            text = self._fallback(session, lang, "down")
-        text = text or render.msg(lang, "llm_down")
-        cards = list(session.pending_cards)
-        session.messages += [{"role": "user", "content": user_text},
-                             {"role": "assistant", "content": text, **({"products": cards} if cards else {})}]
-        return text
+            # The customer trial is independent of Groq key/provider quotas.
+            # Missing identity means an internal agent call, not a public customer.
+            if session.trial_subject and config.TRIAL_DAILY_QUESTIONS > 0:
+                try:
+                    trial_store = get_trial_store(config.TRIAL_DB_PATH, config.TRIAL_DAILY_QUESTIONS,
+                                                  config.TRIAL_DAY_TIMEZONE)
+                    trial_lease = trial_store.reserve(session.trial_subject, request_id)
+                except DuplicateQuestion:
+                    raise
+                except Exception:
+                    log.exception("trial ledger unavailable; denying public trial request")
+                    return self._record_policy_reply(
+                        user_text, "خدمة المساعد مش متاحة مؤقتًا، جرّب تاني بعد شوية.", session)
+                if trial_lease is None:
+                    return self._trial_exhausted(user_text, session)
+            # A fallback or paywall on the previous turn does not mean this
+            # turn degraded; the current pipeline can set the flag again.
+            session.degraded = False
+            answer = self._run(user_text, session)
+            answer = clean_model_reply(answer)
+            if session.messages and session.messages[-1].get("role") == "assistant":
+                session.messages[-1]["content"] = answer
+            trial_successful = bool(answer and not session.degraded and
+                                    session.search_reason not in {"policy_degraded", "daily_token_budget"})
+            if trial_store is not None and trial_lease is not None:
+                charged = trial_store.finish(trial_lease, successful=trial_successful)
+                trial_lease = None
+                if charged:
+                    log.info("daily free question counted: %d of %d", *trial_store.status(session.trial_subject))
+                    # Attach the message to the 10th answer; later questions
+                    # are blocked before the model or product retrieval starts.
+                    if trial_store.is_exhausted(session.trial_subject):
+                        answer += "\n\n" + FREE_TRIAL_ENDED_AR
+                        quota_banner_appended = True
+                        if session.messages and session.messages[-1].get("role") == "assistant":
+                            session.messages[-1]["content"] = answer
+            if session.messages and session.messages[-1].get("role") == "assistant":
+                key = guards.normalize(user_text)
+                if key and not session.degraded and not quota_banner_appended:
+                    session.reply_cache[key] = {
+                        "content": answer,
+                        "products": [dict(card) for card in session.messages[-1].get("products", [])],
+                        "shown_ids": list(session.messages[-1].get("shown_ids", [])),
+                    }
+                    session.reply_cache.move_to_end(key)
+                    while len(session.reply_cache) > 100:
+                        session.reply_cache.popitem(last=False)
+            return answer
+        finally:
+            usage = turn.llm_summary() if turn is not None else {}
+            today = date.today().isoformat()
+            if session.daily_token_date != today:
+                session.daily_token_date, session.daily_token_count = today, 0
+            session.daily_token_count += int(usage.get("tokens_in", 0) or 0) + int(usage.get("tokens_out", 0) or 0)
+            trace.end_turn(turn, session)
+            if trial_store is not None and trial_lease is not None:
+                try:
+                    charged = trial_store.finish(trial_lease, successful=trial_successful)
+                    if charged:
+                        log.info("daily free question counted after recovery: %d", charged)
+                except Exception:
+                    log.exception("trial ledger failed to commit usage")
+                    raise  # never silently give away unlimited trials if storage is broken
 
-    # ------------------------------------------------------------------ the loop
-    def _converse(self, user_text: str, session: Session) -> str:
-        lang = render.detect_lang(user_text)
-        messages = [{"role": "system", "content": SYSTEM + "\n\n" + context_block(session)},
-                    *session.history(), {"role": "user", "content": user_text}]
-        corrected = False
-        for step in range(config.MAX_STEPS + 1):  # the extra pass offers no tools: it forces a final answer
-            tools = SCHEMAS if step < config.MAX_STEPS else None
-            reply = self.llm.chat(messages, tools)
-            calls = reply["tool_calls"] if tools else []
-            if calls:
-                messages.append({"role": "assistant", "content": reply["content"] or None, "tool_calls": [
-                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]})
-                search_batches = []
-                batch_partial = False
-                for c in calls:
-                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": self._execute(c, session)})
-                    if c["name"] == "search_products":
-                        batch_partial |= session.search_partial
-                        search_batches.append((session.search_outcome, session.found, set(session.search_eligible)))
-                # Independent successful searches in one model batch (e.g. two
-                # brands to compare) can be displayed together. Never merge a
-                # failed/empty refinement or evidence from an earlier round.
-                if len(search_batches) > 1 and all(outcome == "matches" and found for outcome, found, _ in search_batches):
-                    session.search_partial = batch_partial
-                    session.search_eligible = set().union(*(eligible for _, _, eligible in search_batches))
-                    products = {p.id: p for _, found, _ in search_batches for p in found[0]}
-                    session.found = (list(products.values()), all(found[1] for _, found, _ in search_batches))
-                continue
-            ids, text = guards.extract_show(reply["content"])
-            if ids and not session.search_active:
-                # Details/history can contain legacy or previously unverified items.
-                # Apply the same semantic gate before replaying their cards.
-                selected = [p for p in session.seen.values() if p.id in ids][:config.MAX_CARDS]
-                session.search_active = True
-                session.found = (selected, True)
-                session.search_outcome = "matches"
-                self._verify_search({"total": len(selected), "products": [
-                    {"id": p.id, "name": p.name, "price": p.price, "path": p.path} for p in selected]}, session)
-            if session.search_active and session.search_outcome in {"empty", "uncertain", "error"}:
-                # An unavailable search is not evidence of absence. Do not let a
-                # confident final model sentence turn it into a false claim.
-                return self._search_message(session, lang)
-            bad_prices = guards.unverified_prices(text, self._allowed_prices(session, user_text))
-            problem = (guards.reply_problem(text)
-                       or ("products outside latest search" if session.search_active and
-                           ids and not any(i in session.search_eligible for i in ids) else None)
-                       or self._contradictory_no_result(text, session)
-                       or (f"price {bad_prices}" if bad_prices else None))
-            if problem:
-                log.warning("reply rejected (%s): %.80r", problem, reply["content"])
-                if corrected or getattr(self.llm, "cooling", lambda: 0)() > 0:
-                    return self._fallback(session, lang, "bad")  # one correction at most, and never while rate-limited
-                corrected = True
-                note = ("[system] Your last reply could not be shown to the customer. Answer again in one or two clear, natural sentences"
-                        + (f", using only real prices from the tool results (not {', '.join(f'{b:g}' for b in bad_prices)})."
-                           if bad_prices else ", and do not say that no products were found when the latest search returned products." if problem == "contradicts tool results" else "."))
-                messages.append({"role": "user", "content": note})
-                continue
-            self._show(ids, session)
-            if session.search_active and session.search_partial:
-                text = guards.plain_text(text) + "\n" + render.msg(lang, "partial_results")
-            return guards.plain_text(text)
-        return self._fallback(session, lang, "down")
-
-    def _show(self, ids: list[int], session: Session) -> None:
-        """Cards for the ids the model asked to display: only products a tool returned in this conversation."""
-        by_id = {p.id: p for p in session.seen.values() if p.id is not None}
-        if session.search_active:
-            by_id = {i: p for i, p in by_id.items() if session.search_verified and i in session.search_eligible}
-        chosen = [by_id[i] for i in ids if i in by_id][: config.MAX_CARDS]
-        if ids and len(chosen) < len(ids):
-            log.warning("model asked to show unknown product ids: %s", [i for i in ids if i not in by_id])
-        if chosen:
-            session.pending_cards = [render.card(p, session.media.get(p.id)) for p in chosen]
-            session.shown = chosen
-
-    def _fallback(self, session: Session, lang: str, why: str) -> str:
-        """Customer-facing text when the LLM cannot produce a usable reply. Valid results already fetched this turn survive:
-        if the latest search was unambiguous (one category, or the model had narrowed by category) its products are shown."""
-        session.degraded = True
+    @staticmethod
+    def _trial_exhausted(message: str, session: Session) -> str:
+        """One short upsell, no phantom products or model/provider calls."""
+        session.messages += [{"role": "user", "content": message},
+                             {"role": "assistant", "content": FREE_TRIAL_ENDED_AR}]
+        session.shown = []
         session.pending_cards = []
-        if session.search_active and session.search_outcome in {"empty", "uncertain", "error"}:
-            return self._search_message(session, lang)
-        found = session.found
-        if found and found[0] and found[1] and session.search_verified:
-            products = found[0][: config.MAX_CARDS]
-            session.pending_cards = [render.card(p, session.media.get(p.id)) for p in products]
-            session.shown = list(products)
-            return render.msg(lang, "partial_results" if session.search_partial else "found")
-        if found and found[0] and why == "bad":
-            return render.msg(lang, "unsure")  # ambiguous results + unusable reply: ask rather than guess
-        return render.msg(lang, "busy" if why == "busy" else "llm_down")
-
-    @staticmethod
-    def _search_message(session, lang):
-        if session.search_outcome == "empty":
-            return render.msg(lang, "no_verified_match")
+        session.search_active = False
+        session.search_verified = False
+        session.search_eligible = set()
+        session.search_outcome = "uncertain"
+        session.search_reason = "daily_questions_exhausted"
+        session.v2_response_absent = False
         session.degraded = True
-        return render.msg(lang, "search_uncertain")
+        return FREE_TRIAL_ENDED_AR
 
-    def _execute(self, call: dict, session: Session) -> str:
-        try:
-            args = json.loads(call["arguments"] or "{}")
-            if not isinstance(args, dict):
-                raise ValueError
-        except ValueError:
-            if call["name"] == "search_products":
-                session.search_active, session.search_outcome = True, "error"
-                session.found, session.pending_cards, session.search_eligible = None, [], set()
-            return json.dumps({"error": "invalid_arguments", "hint": "Arguments must be a JSON object."})
-        payload = self.tools.run(call["name"], args, session)
-        if call["name"] == "search_products" and session.search_outcome == "matches":
-            payload = self._verify_search(payload, session)
-        if payload.get("error"):
-            session.degraded = True
-        result = json.dumps(payload, ensure_ascii=False, default=str)
-        if len(result) > config.TOOL_RESULT_CHARS:  # hard cap: never flood the model
-            if call["name"] == "search_products":
-                session.found, session.search_eligible = None, set()
-                session.search_outcome = "error"
-            session.degraded = True
-            result = json.dumps({"error": "result_too_large", "hint": "Narrow the request (category, brand, price)."})
-        return result
+    @staticmethod
+    def _record_policy_reply(message: str, reply: str, session: Session, *, cached: dict | None = None) -> str:
+        products = [dict(card) for card in (cached or {}).get("products", [])]
+        session.messages += [{"role": "user", "content": message},
+                             {"role": "assistant", "content": reply,
+                              **({"products": products, "shown_ids": list((cached or {}).get("shown_ids", []))}
+                                 if products else {})}]
+        session.search_active = False
+        session.search_verified = bool(products)
+        session.search_outcome = "matches" if products else "uncertain"
+        session.search_reason = "policy_degraded"
+        session.degraded = True
+        return reply
 
-    def _verify_search(self, payload, session):
-        candidates, unambiguous = session.found
-        # Clear eligibility BEFORE calling the provider: failures cannot expose raw candidates.
-        session.found, session.search_eligible = None, set()
-        session.search_outcome, session.search_verified = "uncertain", False
-        for p in candidates:
-            session.seen.pop(p.id if p.id is not None else p.name, None)
-        data = [{"id": p.id, "name": p.name, "path": p.path, "brand": p.brand,
-                 "description": (p.description or p.short_description)[:300], "price": p.price,
-                 "has_video": bool(session.media.get(p.id, {}).get("videos") or p.videos)}
-                for p in candidates if p.id is not None]
+    def _daily_degrade(self, message: str, session: Session) -> str:
+        key = guards.normalize(message)
+        cached = session.reply_cache.get(key) if key else None
+        if cached:
+            session.reply_cache.move_to_end(key)
+            session.shown = [session.seen[pid] for pid in cached.get("shown_ids", []) if pid in session.seen]
+            return self._record_policy_reply(message, cached["content"], session, cached=cached)
+        if self._v2 is None:
+            from agent.orchestrator import V2Orchestrator
+            self._v2 = V2Orchestrator(self.tools, self.llm)
+        if not self.tools.catalog.ready:
+            self.tools.warmup(block=False)
+        index = self._v2.index.get(self.tools.catalog.products, self.tools.catalog.version)
+        selected = []
+        if index is not None:
+            visible_products = guards.hide_test_products(self.tools.catalog.products, message)
+            visible_ids = {p.id for p in visible_products if p.id is not None}
+            all_ids = {p.id for p in self.tools.catalog.products if p.id is not None}
+            ranked = index.retrieve_rrf(message, [message], limit=5, hide_ids=all_ids - visible_ids)
+            selected = [p for score, p in ranked if score >= config.V2_RATE_LIMIT_CONFIDENCE][:3]
+        session.shown = selected
+        session.remember(selected)
+        cards = [render.card(p, session.media.get(p.id)) for p in selected]
+        reply = ("ميزانية الاستخدام اليومية للتطبيق خلصت؛ دي أقرب اختيارات متاحة عندي دلوقتي." if selected else
+                 "ميزانية الاستخدام اليومية للتطبيق خلصت؛ جرّب تاني بعد ما تتجدد.")
+        session.messages += [{"role": "user", "content": message},
+                             {"role": "assistant", "content": reply,
+                              **({"products": cards, "shown_ids": [p["id"] for p in cards]} if cards else {})}]
+        session.search_active = bool(selected)
+        session.search_verified = bool(selected)
+        session.search_eligible = {p.id for p in selected}
+        session.search_outcome = "matches" if selected else "uncertain"
+        session.search_reason = "daily_token_budget"
+        session.degraded = True
+        return reply
+
+    def _run(self, user_text: str, session: Session) -> str:
+        user_text = (user_text or "").strip()
+        if len(user_text) > config.MAX_USER_MESSAGE_CHARS:
+            return self._record_policy_reply(user_text[:config.MAX_USER_MESSAGE_CHARS],
+                                             "اختصر رسالتك لـ 500 حرف عشان أقدر أساعدك.", session)
+        now = time.monotonic()
+        session.message_timestamps = [t for t in session.message_timestamps
+                                      if now - t < config.SESSION_MESSAGE_WINDOW_S]
+        if len(session.message_timestamps) >= config.SESSION_MESSAGE_LIMIT:
+            return self._record_policy_reply(user_text, "وصلنا لعدد الرسائل المؤقت المسموح. جرّب تاني بعد شوية.", session)
+        session.message_timestamps.append(now)
+        today = date.today().isoformat()
+        if session.daily_token_date != today:
+            session.daily_token_date, session.daily_token_count = today, 0
+        if config.SESSION_DAILY_TOKEN_BUDGET > 0 and session.daily_token_count >= config.SESSION_DAILY_TOKEN_BUDGET:
+            log.warning("request degraded reason=application_daily_token_budget")
+            return self._daily_degrade(user_text, session)
+        # Instant, natural Egyptian conversation for greetings and other obvious
+        # non-shopping turns. Do not waste a Groq call or query the product index.
+        from agent.conversation import casual_reply
+        quick_answer = casual_reply(user_text)
+        if quick_answer is not None:
+            session.user_text = user_text
+            session.search_active = False
+            session.search_verified = False
+            session.search_outcome = ""
+            session.search_reason = "casual_fast_path"
+            session.v2_response_absent = False
+            session.v2_response_match = "none"
+            session.v2_fast_path = True
+            session.v2_stage_timings = {"understand": 0, "retrieve": 0, "respond": 0, "total": 0}
+            session.messages.extend([{"role": "user", "content": user_text},
+                                     {"role": "assistant", "content": quick_answer}])
+            return quick_answer
+        if self._v2 is None:
+            from agent.orchestrator import V2Orchestrator
+            self._v2 = V2Orchestrator(self.tools, self.llm)
+        if not self.ready and not self.warmup(block=True):
+            return self._record_policy_reply(
+                user_text, "المتجر في صيانة مؤقتة ومش قادر أتحقق من المنتجات دلوقتي. جرّب تاني بعد شوية.", session)
+        session.user_text = user_text
         try:
-            verifier = getattr(self.llm, "verify_products", None)
-            if verifier is None:
-                raise LLMError("product verification unavailable")
-            verdict = verifier(session.user_text, data, session.history())
-            accepted = set(verdict["accepted_ids"])
-            uncertain = bool(verdict["uncertain_ids"])
+            return self._v2.run(user_text, session)
+        except IndexDegradedError:
+            self._v2.mark_degraded()
+            return self._record_policy_reply(
+                user_text, "المتجر في صيانة مؤقتة ومش قادر أتحقق من المنتجات دلوقتي. جرّب تاني بعد شوية.", session)
         except Exception:
-            session.degraded, session.search_partial = True, True
-            logging.getLogger("tix.search_audit").info("verification outcome=unavailable accepted=0")
-            return {"error": "verification_unavailable", "products": [], "search_status": "uncertain",
-                    "hint": "Cannot verify product relevance now. Do not show candidates or claim absence."}
-        chosen = [p for p in candidates if p.id in accepted]
-        session.remember(chosen)
-        # Only this bounded candidate window was checked, not all catalogue hits.
-        partial = session.search_partial or uncertain or payload["total"] > len(candidates)
-        session.search_partial = partial
-        session.degraded |= partial
-        session.search_verified = True
-        session.search_eligible = {p.id for p in chosen}
-        session.search_outcome = "matches" if chosen else ("uncertain" if partial else "empty")
-        session.found = (chosen, unambiguous) if chosen else None
-        logging.getLogger("tix.search_audit").info("verification outcome=%s candidates=%d accepted=%d",
-                                                 session.search_outcome, len(candidates), len(chosen))
-        if len(chosen) == len(candidates) and not partial:
-            return {**payload, "verified": True}
-        out = {"products": [p for p in payload["products"] if p["id"] in accepted], "total": len(chosen),
-               "verified": True, "partial": partial, "search_status": session.search_outcome,
-               "note": "Only these products were verified against the customer request. No rejected candidates may be shown."}
-        if chosen:
-            prices = [p.price for p in chosen if p.price is not None]
-            if prices:
-                out["price_range"] = [min(prices), max(prices)]
-        return out
-
-    @staticmethod
-    def _allowed_prices(session: Session, user_text: str) -> set[float]:
-        products = session.found[0] if session.search_active and session.found else []
-        allowed = ({float(v) for p in products for v in (p.price, p.price_before) if v is not None}
-                   if session.search_active else set(session.allowed_prices))
-        if session.search_active:
-            allowed.update(float(v) for k in ("min_price", "max_price")
-                           if (v := session.last_search.get(k)) is not None)
-        for x in re.findall(r"\d+(?:\.\d+)?", guards.normalize(user_text).replace(",", "")):
-            allowed.update({float(x), float(x) * 1000})  # "15 ألف" may be echoed back as 15000
-        for p in products if session.search_active else session.seen.values():  # derived savings
-            if p.price and p.price_before and p.price_before > p.price:
-                allowed.add(p.price_before - p.price)
-        return allowed
-
-    @staticmethod
-    def _contradictory_no_result(text: str, session: Session) -> str | None:
-        """Reject a no-results claim when this turn's tool search returned products.
-
-        This prevents a real product under the budget from being followed by a false
-        "nothing exists under that budget" response. The check is limited to the current
-        turn because a later customer message may legitimately change the request.
-        """
-        if not (session.found and session.found[0] and session.found[1]):
-            return None
-        normalized = guards.normalize(text)
-        no_result = re.search(
-            r"(?:مفيش|لا يوجد|مش موجود|غير موجود|nothing\s+(?:available|found)|"
-            r"no\s+(?:\w+\s+)?(?:products?|phones?|matches?|items?)|couldn['’]?t\s+find)",
-            normalized,
-            re.IGNORECASE,
-        )
-        return "contradicts tool results" if no_result else None
+            log.exception("v2 pipeline failed")
+            session.degraded = True
+            return self._record_policy_reply(user_text, "مش قادر أتحقق من المنتجات دلوقتي، جرّب تاني بعد شوية.", session)

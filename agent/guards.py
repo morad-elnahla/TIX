@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 import config
 from tix.schemas import Product
@@ -11,6 +12,7 @@ _AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _DIAC = re.compile(r"[\u064B-\u065F\u0670\u0640]")
 
 
+@lru_cache(maxsize=65536)
 def normalize(text: str) -> str:
     """Lower-case, strip diacritics, unify Arabic letter variants (أإآ→ا, ى→ي, ة→ه) and Arabic digits."""
     t = _DIAC.sub("", (text or "").lower().translate(_AR_DIGITS))
@@ -19,6 +21,7 @@ def normalize(text: str) -> str:
     return t
 
 
+@lru_cache(maxsize=65536)
 def tokens(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", normalize(text))
 

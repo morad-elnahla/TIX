@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "owner_decisions": {
+    "reason": "Live catalogue changed from 906 to 898 products; hoodie products 1560-1566 used by the fixed-ID expectation are gone.",
+    "case_ids": [
+      "cheapest-followup"
+    ]
+  },
+  "decisions": [
+    {
+      "id": "cheapest-followup",
+      "review_status": "approved",
+      "first_card_is_cheapest_of_kind": true,
+      "decision_reason": "Evaluate the first card against the minimum price for matching hoodies in the same run snapshot."
+    }
+  ]
+}

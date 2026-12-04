@@ -1,5 +1,12 @@
-streamlit>=1.40
-openai>=1.40
-requests>=2.31
-python-dotenv>=1.0
-pytest>=8.0
+streamlit==1.66.1
+openai==3.14.0
+requests==2.33.1
+python-dotenv==1.2.2
+pydantic==2.12.5
+fastembed==0.9.1
+psutil==7.0.0
+pytest==9.1.1
+fastapi==0.135.1
+uvicorn==0.41.0
+httpx==0.28.1
+tzdata>=2025.1

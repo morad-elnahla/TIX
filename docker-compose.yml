@@ -1,0 +1,67 @@
+services:
+  tix-api:
+    build: .
+    image: tix-sales-agent-api:local
+    restart: unless-stopped
+    ports: ["8000:8000"]
+    environment:
+      API_KEY: ${API_KEY:?Set API_KEY before starting the API}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_API_KEY_2: ${GROQ_API_KEY_2:-}
+      CATALOG_REFRESH_TOKEN: ${CATALOG_REFRESH_TOKEN:-}
+      CATALOG_TTL: ${CATALOG_TTL:-60}
+      SESSION_DAILY_TOKEN_BUDGET: ${SESSION_DAILY_TOKEN_BUDGET:-0}
+      TRIAL_DAILY_QUESTIONS: ${TRIAL_DAILY_QUESTIONS:-10}
+      TRIAL_DAY_TIMEZONE: ${TRIAL_DAY_TIMEZONE:-Africa/Cairo}
+      # Always persist usage on the shared Docker data volume, regardless of a local .env override.
+      TRIAL_DB_PATH: /app/data/trial_usage.sqlite3
+      OPENAI_COMPATIBLE_API_KEY: ${OPENAI_COMPATIBLE_API_KEY:-}
+      OPENAI_COMPATIBLE_BASE_URL: ${OPENAI_COMPATIBLE_BASE_URL:-}
+      TIX_ACCESS_TOKEN: ${TIX_ACCESS_TOKEN:-}
+      HF_HOME: /opt/model-cache
+      FASTEMBED_CACHE_PATH: /opt/model-cache
+      TIX_EMBEDDING_MODEL_CACHE: /opt/model-cache
+    volumes:
+      - tix-data:/app/data
+      - tix-embeddings:/home/tix/.cache/tix-sales-agent
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/health', headers={'X-API-Key':os.environ['API_KEY']}); urllib.request.urlopen(req, timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+
+  tix-streamlit:
+    build: .
+    image: tix-sales-agent-api:local
+    profiles: ["ui"]
+    restart: unless-stopped
+    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    ports: ["8501:8501"]
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_API_KEY_2: ${GROQ_API_KEY_2:-}
+      CATALOG_TTL: ${CATALOG_TTL:-60}
+      SESSION_DAILY_TOKEN_BUDGET: ${SESSION_DAILY_TOKEN_BUDGET:-0}
+      TRIAL_DAILY_QUESTIONS: ${TRIAL_DAILY_QUESTIONS:-10}
+      TRIAL_DAY_TIMEZONE: ${TRIAL_DAY_TIMEZONE:-Africa/Cairo}
+      # Always persist usage on the shared Docker data volume, regardless of a local .env override.
+      TRIAL_DB_PATH: /app/data/trial_usage.sqlite3
+      OPENAI_COMPATIBLE_API_KEY: ${OPENAI_COMPATIBLE_API_KEY:-}
+      OPENAI_COMPATIBLE_BASE_URL: ${OPENAI_COMPATIBLE_BASE_URL:-}
+      TIX_ACCESS_TOKEN: ${TIX_ACCESS_TOKEN:-}
+      HF_HOME: /opt/model-cache
+      FASTEMBED_CACHE_PATH: /opt/model-cache
+      TIX_EMBEDDING_MODEL_CACHE: /opt/model-cache
+    volumes:
+      - tix-data:/app/data
+      - tix-embeddings:/home/tix/.cache/tix-sales-agent
+    healthcheck:
+      disable: true
+
+volumes:
+  tix-data:
+  tix-embeddings:
