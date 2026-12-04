@@ -66,3 +66,20 @@ def test_numbered_card_details_use_last_user_visible_list_even_after_correction(
     assert requested_list_position("يبني اقصد ف الملابس", session) == 2
     # Never reinterpret 2 as an arbitrary catalog product ID.
     assert 2 not in latest_list_ids(session)
+
+
+def test_welcome_new_arrivals_returns_newest_cards_without_model_or_index(monkeypatch):
+    import config
+    from agent.agent import SalesAgent
+    from agent.tools import TixTools
+    from tests.fakes import FakeClient
+
+    rows = [{"id": i, "name": name, "price_after": 99} for i, name in
+            [(7, "قميص"), (12, "test product"), (9, "جاكيت"), (4, "فستان")]]
+    monkeypatch.setattr(config, "MAX_CARDS", 2)
+    agent = SalesAgent(TixTools(FakeClient(rows)), llm=object())
+    session = Session()
+    agent.run("وصل حديثًا", session)
+    assert [card["id"] for card in session.messages[-1]["products"]] == [9, 7]
+    assert session.last_product_list_ids == [9, 7]
+    assert agent._v2 is None

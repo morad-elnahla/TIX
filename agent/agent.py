@@ -207,6 +207,35 @@ class SalesAgent:
         session.degraded = True
         return reply
 
+    def _new_arrivals(self, message: str, session: Session) -> str:
+        catalog = self.tools.catalog
+        if not catalog.ensure(block=not catalog.ready):
+            return self._record_policy_reply(message, "مش قادر أحمّل المنتجات دلوقتي. جرّب تاني بعد شوية.", session)
+
+        visible = guards.hide_test_products(catalog.products, message)
+        newest = guards.sort_products([p for p in visible if p.id is not None], "newest")[:config.MAX_CARDS]
+        ids = [p.id for p in newest]
+        cards = [render.card(p) for p in newest]
+        reply = "دي آخر المنتجات المضافة للكتالوج." if cards else "مفيش منتجات ظاهرة في الكتالوج دلوقتي."
+        session.user_text = message
+        session.remember(newest)
+        session.shown = newest
+        session.last_product_list_ids = ids
+        session.last_reference_ordinal = None
+        session.search_active = session.search_verified = True
+        session.search_eligible = set(ids)
+        session.search_outcome = "matches" if cards else "empty"
+        session.search_reason = "new_arrivals"
+        session.v2_response_absent = not cards
+        session.v2_response_match = "exact" if cards else "none"
+        session.v2_fast_path = True
+        session.v2_shown_ids.update(ids)
+        session.v2_query_spec = {"intent": "search", "sort": "newest", "kinds": []}
+        session.v2_search_seed = message
+        session.messages.extend([{"role": "user", "content": message},
+                                 {"role": "assistant", "content": reply, "products": cards, "shown_ids": ids}])
+        return reply
+
     def _run(self, user_text: str, session: Session) -> str:
         user_text = (user_text or "").strip()
         if len(user_text) > config.MAX_USER_MESSAGE_CHARS:
@@ -226,6 +255,8 @@ class SalesAgent:
             return self._daily_degrade(user_text, session)
         # Instant, natural Egyptian conversation for greetings and other obvious
         # non-shopping turns. Do not waste a Groq call or query the product index.
+        if guards.normalize(user_text) in {"وصل حديثا", "وصل حديث", "new arrivals"}:
+            return self._new_arrivals(user_text, session)
         from agent.conversation import casual_reply
         quick_answer = casual_reply(user_text)
         if quick_answer is not None:
