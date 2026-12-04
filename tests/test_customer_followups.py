@@ -83,3 +83,33 @@ def test_welcome_new_arrivals_returns_newest_cards_without_model_or_index(monkey
     assert [card["id"] for card in session.messages[-1]["products"]] == [9, 7]
     assert session.last_product_list_ids == [9, 7]
     assert agent._v2 is None
+
+
+def test_recommendation_turn_keeps_single_outfit_and_budget(monkeypatch, tmp_path):
+    from tests.test_startup_readiness import _install_fast_embeddings
+    from agent.agent import SalesAgent
+    from agent.tools import TixTools
+    from tests.fakes import FakeClient
+
+    _install_fast_embeddings(monkeypatch, tmp_path)
+    outfit = {"id": 12, "name": "طقم حريمي قطعتين قميص بأكمام طويلة وفستان جينز",
+              "category": "ملابس حريمي", "price": 1450}
+    session = Session(last_product_list_ids=[12], v2_query_spec={
+        "intent": "search", "kinds": ["ملابس شتوي"], "audience": "women",
+        "min_price": math.nextafter(1000, math.inf)})
+    agent = SalesAgent(TixTools(FakeClient([outfit])), llm=object())
+    for question in ("هل بترشحهولي", "يبني لا بقولك هلي بترشحلي الطقم ده", "قولي لي ممكن اشتريه"):
+        reply = agent.run(question, session)
+        assert outfit["name"] in reply and "1,450" in reply and "نطاق السعر" in reply
+        assert session.messages[-1]["shown_ids"] == [12]
+        assert session.v2_query_spec["min_price"] > 1000
+
+
+def test_ambiguous_buying_question_and_outfit_category():
+    session = Session(last_product_list_ids=[11, 12])
+    reply = V2Orchestrator._answer_list_reference("اشتريه؟", session, None, [], advice=True)
+    assert "أنهي منتج" in reply and "products" not in session.messages[-1]
+    spec = refine_spec_from_context("طقم بناتي فوق الالف", QuerySpec(kinds=["طقم"]), None)
+    assert spec.min_price > 1000 and spec.audience == "women"
+    assert not product_fits_apparel(Product(1, "طقم كيبورد وماوس", 1500, category="إلكترونيات"), spec)
+    assert not product_fits_apparel(Product(2, "طقم عناية", 1600), spec)

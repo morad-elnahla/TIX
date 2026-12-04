@@ -18,7 +18,7 @@ from agent.guards import normalize
 from agent.prompt_data import clean_model_reply
 from agent.llm import LLMError, RateLimited, TransportError, is_transport_exception
 from agent.followup_context import (
-    refine_spec_from_context, requested_list_position, latest_list_ids,
+    asks_about_recommendation, refine_spec_from_context, requested_list_position, latest_list_ids,
     is_apparel_request, product_fits_apparel, stated_price_bounds,
 )
 from tix.index import IndexDegradedError, IndexManager
@@ -237,7 +237,7 @@ class V2Orchestrator:
             return False
 
     @staticmethod
-    def _answer_list_reference(message, session, ordinal, products):
+    def _answer_list_reference(message, session, ordinal, products, *, advice=False):
         """Resolve UI number by the *last displayed list*, not by product search/LLM.
 
         We validate again against the current index snapshot: stale/deleted items
@@ -245,9 +245,12 @@ class V2Orchestrator:
         """
         ids = latest_list_ids(session)
         product = None
-        if 1 <= ordinal <= len(ids):
+        if ordinal is not None and 1 <= ordinal <= len(ids):
             product = next((p for p in products if p.id == ids[ordinal - 1]), None)
-        if product is None:
+        if ordinal is None:
+            reply = "تقصد أنهي منتج من اللي عرضتهم؟ اكتب مثلاً «بترشحهولي رقم ٢؟» عشان أقولك رأيي فيه."
+            cards = []
+        elif product is None:
             reply = ("رقم ده مش موجود في آخر قائمة عرضتها. ابعتلي رقم من القائمة." if ids and ordinal > len(ids)
                      else "المنتج ده مش متاح في بيانات المتجر الحالية؛ أقدر أبحثلك عن بديل.")
             cards = []
@@ -256,7 +259,24 @@ class V2Orchestrator:
             detail = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", detail))[:350]
             price = render.fmt_price(product.price)
             reply = f"ده المنتج رقم {ordinal} من آخر قائمة: {product.name}. السعر الحالي {price} جنيه."
-            if detail:
+            if advice:
+                spec = QuerySpec.model_validate(session.v2_query_spec or {})
+                price_fits = ((spec.min_price is None or product.price is not None and product.price >= spec.min_price)
+                              and (spec.max_price is None or product.price is not None and product.price <= spec.max_price))
+                if not price_fits:
+                    reply = f"مش هرشّح {product.name} على أساس الميزانية اللي حددتها؛ سعره الحالي {price} جنيه."
+                else:
+                    reply = f"أيوه، أرشّح {product.name} لو دي المواصفات اللي بتدور عليها."
+                    if product.price is not None:
+                        reply += f" سعره {price} جنيه"
+                        reply += " وده مناسب لنطاق السعر اللي طلبته." if spec.min_price or spec.max_price else "."
+                    if detail:
+                        reply += f" حسب وصف المتجر: {detail}"
+                    if is_apparel_request(spec) and "شتوي" in " ".join(spec.kinds):
+                        reply += " لو أهم حاجة عندك الدفا، راجع نوع الخامة وسُمكها في صفحة المنتج قبل ما تختار المقاس."
+                    elif not detail and is_apparel_request(spec):
+                        reply += " قبل ما تطلبه، راجع المقاس والخامة في صفحة المنتج."
+            elif detail:
                 reply += f" التفاصيل: {detail}"
             else:
                 reply += " مفيش تفاصيل إضافية متاحة في بيانات المتجر دلوقتي."
@@ -273,14 +293,14 @@ class V2Orchestrator:
         session.search_reason = "direct_list_reference" if product else "reference_unavailable"
         session.v2_fast_path = True
         session.v2_response_match = "exact" if product else "none"
-        session.v2_response_absent = not bool(product)
+        session.v2_response_absent = ordinal is not None and not bool(product)
         session.v2_judgments = [{"id": product.id, "fit": "yes"}] if product else []
         session.v2_retrieved_candidates = []
         session.v2_stage_timings = {"understand": 0, "retrieve": 0, "respond": 0, "total": 0}
         session.messages += [{"role": "user", "content": message},
                              {"role": "assistant", "content": reply,
                               **({"products": cards, "shown_ids": [product.id]} if cards else {})}]
-        log.info("v2_card_reference ordinal=%d found=%s", ordinal, bool(product))
+        log.info("v2_card_reference ordinal=%s found=%s", ordinal, bool(product))
         return reply
 
     def run(self, message, session):
@@ -310,8 +330,12 @@ class V2Orchestrator:
         # Numbered card references are deterministic conversation-state reads.
         # They must not be embedded, semantically retrieved, or sent to Groq.
         ordinal = requested_list_position(message, session)
-        if ordinal is not None:
-            return self._answer_list_reference(message, session, ordinal, snapshot_products)
+        advice = asks_about_recommendation(message)
+        ids = latest_list_ids(session) if advice else []
+        if ids and ordinal is None:
+            ordinal = session.last_reference_ordinal or (1 if len(ids) == 1 else None)
+        if ordinal is not None or ids:
+            return self._answer_list_reference(message, session, ordinal, snapshot_products, advice=advice)
         try:
             self._warm_query_index(startup_index)
         except IndexDegradedError:

@@ -21,7 +21,7 @@ _CLOTH_WORDS = (
 _FOOTWEAR = ("حذاء", "احذيه", "لوفر", "جزمه", "كوتشي", "شنطه", "شنط", "حقيبه", "صندل", "shoe", "bag", "sneaker", "loafer")
 _APPAREL_NAME = (
     "هودي", "جاكيت", "سويت شيرت", "سويتشيرت", "سويتر", "بلوفر", "ترينج", "قميص", "فستان",
-    "بلوزه", "بنطلون", "تيشيرت", "تي شيرت", "طقم", "كارديجان", "معطف", "بالطو", "جيبه",
+    "بلوزه", "بنطلون", "تيشيرت", "تي شيرت", "كارديجان", "معطف", "بالطو", "جيبه",
     "شيميز", "بيجامه", "عبايه", "تونيك", "skirt", "jacket", "dress", "hoodie", "sweatshirt",
 )
 _WINTER_SIGNALS = (
@@ -108,7 +108,11 @@ def product_fits_apparel(product, spec: QuerySpec) -> bool:
     name = normalize(product.name or "")
     if _has_any(path, ("احذيه", "الاحذيه", "حقائب", "شنط", "اكسسوارات", "accessories", "shoes", "bags")):
         return False
+    if "طقم ملابس" in normalize(" ".join(spec.kinds)) and not _has_any(name, ("طقم", "ترينج", "بدله", "قطعتين", "set", "suit")):
+        return False
     if _has_any(name, _FOOTWEAR) and not _has_any(name, ("طقم ملابس",)):
+        return False
+    if path and _has_any(path, ("الكترونيات", "عنايه", "تجميل", "العاب", "حلاقه", "electronics", "beauty")):
         return False
     if not ("ملابس" in path or "فاشون" in path or _has_any(name, _APPAREL_NAME)):
         return False
@@ -168,18 +172,35 @@ def refine_spec_from_context(message: str, spec: QuerySpec, previous: QuerySpec 
                 updates["min_price"] = previous.min_price
                 updates["max_price"] = previous.max_price
             elif price_only:
-                updates["audience"] = previous.audience
+                updates["audience"] = aud or previous.audience
         elif spec.intent == "more" and previous is not None:
             # A generic 'show more' may be correctly parsed with no kinds.
             if not spec.kinds:
                 updates["kinds"] = list(previous.kinds)
+    outfit_request = re.search(r"\bطقم\s+(?:هدوم|ملابس|لبس|بناتي|حريمي|رجالي)\b", t)
+    if outfit_request:
+        updates["intent"] = "search"
+        prior_apparel = previous is not None and is_apparel_request(previous)
+        winter = "شتوي" in t or (prior_apparel and "صيف" not in t and "شتوي" in " ".join(previous.kinds))
+        updates["kinds"] = ["طقم ملابس شتوي" if winter else "طقم ملابس"]
+        if bounds is None and prior_apparel:
+            updates.update(min_price=previous.min_price, max_price=previous.max_price)
     return spec.model_copy(update=updates) if updates else spec
+
+
+def asks_about_recommendation(message: str) -> bool:
+    """Recognize a buying decision about a displayed item, not a new product search."""
+    text = normalize(message)
+    return bool(re.search(
+        r"\b(?:[بت]?ترشح(?:هولي|هالي|يهولي|يهالي)|بتنصحني بيه|"
+        r"(?:ب?ترشحلي|تنصحني ب)\s*(?:الطقم|المنتج|القطعه|الفستان|الجاكيت)\s+(?:ده|دي)|"
+        r"(?:ممكن |ليه |لي |تنصحني )?اشتري(?:ه|ها))\b", text))
 
 
 def requested_list_position(message: str, session) -> int | None:
     """User-facing ordinal numbers are positions in the latest displayed list, NOT product IDs."""
     t = normalize(message)
-    detail = _has_any(t, _DETAILS)
+    detail = _has_any(t, _DETAILS) or asks_about_recommendation(message)
     number = re.search(r"(?:\bرقم\s*|\bnumber\s*|#\s*)(\d{1,2})\b", t)
     if number and (detail or (latest_list_ids(session) and number.group(0) == t.strip())):
         ordinal = int(number.group(1))
