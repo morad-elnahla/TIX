@@ -13,6 +13,8 @@ import sqlite3
 import time
 import numpy as np
 import config
+from contextlib import closing
+from functools import lru_cache
 from dataclasses import replace
 from collections import Counter, defaultdict, OrderedDict
 from pathlib import Path
@@ -35,6 +37,16 @@ class IndexDegradedError(RuntimeError):
 FIELD_WEIGHTS = {"name": 3.0, "brand": 2.0, "aliases": 2.0, "path": 0.5, "description": 0.5}
 QUERY_EMBEDDING_CACHE_MAXSIZE = 2048
 FASTEMBED_THREADS = 2
+FASTEMBED_BATCH_SIZE = 4
+
+
+@lru_cache(maxsize=1)
+def _fastembed_model(name: str, cache_dir: str | None):
+    """Catalog generations share one inference session during index replacement."""
+    from fastembed import TextEmbedding
+
+    return TextEmbedding(model_name=name, threads=FASTEMBED_THREADS, cache_dir=cache_dir,
+                         enable_cpu_mem_arena=False)
 
 
 def expansion_source_hash(product: Product) -> str:
@@ -167,10 +179,8 @@ class CatalogIndex:
             return
         try:
             if self.embedder == "fastembed":
-                from fastembed import TextEmbedding
                 model_started = time.perf_counter()
-                model = TextEmbedding(model_name=self.embedding_model, threads=FASTEMBED_THREADS,
-                                      cache_dir=os.getenv("TIX_EMBEDDING_MODEL_CACHE") or None)
+                model = _fastembed_model(self.embedding_model, os.getenv("TIX_EMBEDDING_MODEL_CACHE") or None)
                 self.build_stage_timings["model_load_ms"] = round((time.perf_counter() - model_started) * 1000, 3)
                 self.embedding_backend = model
                 self.embedding_backend_type = "fastembed"
@@ -204,7 +214,9 @@ class CatalogIndex:
 
     def _encode_documents(self, texts: list[str]) -> np.ndarray:
         if self.embedding_backend_type == "fastembed":
-            return np.asarray(list(self.embedding_backend.embed([f"passage: {text}" for text in texts])), dtype=np.float32)
+            passages = (f"passage: {text}" for text in texts)
+            return np.asarray(list(self.embedding_backend.embed(passages, batch_size=FASTEMBED_BATCH_SIZE)),
+                              dtype=np.float32)
         prefix = "passage: " if self.embedding_model.startswith("intfloat/multilingual-e5") else ""
         return np.asarray(self.embedding_backend.encode([prefix + text for text in texts], normalize_embeddings=True,
                                                         convert_to_numpy=True, show_progress_bar=False), dtype=np.float32)
@@ -222,7 +234,7 @@ class CatalogIndex:
         cache_key = f"{self.embedder}:{self.embedding_model}"
         cached = {}
         _EMBEDDING_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(_EMBEDDING_CACHE_PATH, timeout=30) as db:
+        with closing(sqlite3.connect(_EMBEDDING_CACHE_PATH, timeout=30)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS product_embeddings ("
                        "embedder_model TEXT NOT NULL, product_key TEXT NOT NULL, product_hash TEXT NOT NULL, "
                        "snapshot_hash TEXT NOT NULL, dimension INTEGER NOT NULL, vector BLOB NOT NULL, "
@@ -248,7 +260,7 @@ class CatalogIndex:
         complete = np.asarray(vectors, dtype=np.float32)
         if not complete.size:
             return complete
-        with sqlite3.connect(_EMBEDDING_CACHE_PATH, timeout=30) as db:
+        with closing(sqlite3.connect(_EMBEDDING_CACHE_PATH, timeout=30)) as db:
             db.execute("BEGIN IMMEDIATE")
             db.executemany("INSERT INTO product_embeddings(embedder_model,product_key,product_hash,snapshot_hash,dimension,vector) "
                            "VALUES(?,?,?,?,?,?) ON CONFLICT(embedder_model,product_key) DO UPDATE SET "

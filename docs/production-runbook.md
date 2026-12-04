@@ -7,6 +7,8 @@
 3. Wait for the health check. The container probes the authenticated /health endpoint after catalog and index warm-up. The health check has a 120-second startup allowance.
 4. Before release, run CI and the reviewed offline retrieval gate. The owner runs the final live full evaluation and approves its report separately.
 
+Streamlit initializes the hybrid search index on the first shopping request. Opening the widget or sending a greeting leaves the embedding model unloaded. Allow for a cold start on the first product search. The API service still warms the index before readiness.
+
 ## Rotate provider or TIX credentials
 
 Replace the credential in the platform environment/secrets store, then restart the service so the clients are reconstructed. For Streamlit deployments use `st.secrets`. For Docker Compose use the process environment or an untracked local `.env`; never copy credentials into `.env.example`, logs, tickets, or the image. Check logs for status/error categories only; authorization headers are not logged.

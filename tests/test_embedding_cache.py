@@ -74,3 +74,27 @@ def test_index_manager_initial_wait_includes_full_build(monkeypatch):
 
     assert result is not None
     assert time.perf_counter() - started >= 0.07
+
+
+def test_catalog_refresh_shares_fastembed_session_and_bounds_inference_batches(monkeypatch, tmp_path):
+    import fastembed
+
+    sessions = []
+    batches = []
+
+    class Model:
+        def __init__(self, **kwargs):
+            sessions.append(kwargs)
+
+        def embed(self, passages, *, batch_size):
+            batches.append(batch_size)
+            return (np.asarray([1, 2], dtype=np.float32) for _ in passages)
+
+    monkeypatch.setattr(fastembed, "TextEmbedding", Model)
+    monkeypatch.setattr(index_module, "_EMBEDDING_CACHE_PATH", tmp_path / "vectors.sqlite3")
+    monkeypatch.setenv("TIX_EMBEDDING_MODEL_CACHE", str(tmp_path))
+    first = CatalogIndex([_product(1, "shirt")], 1, embedder="fastembed")
+    second = CatalogIndex([_product(2, "coat")], 2, embedder="fastembed")
+    assert first.embedding_backend is second.embedding_backend
+    assert len(sessions) == 1 and sessions[0]["enable_cpu_mem_arena"] is False
+    assert batches == [4, 4]

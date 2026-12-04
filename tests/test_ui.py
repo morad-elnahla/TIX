@@ -186,7 +186,8 @@ def test_the_real_app_script_runs_end_to_end_without_exceptions(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr("config.get_groq_key", lambda: "")
     monkeypatch.setattr("config.get_groq_keys", lambda: {})
-    monkeypatch.setattr(SalesAgent, "warmup", lambda *a, **kw: None)
+    warmups = []
+    monkeypatch.setattr(SalesAgent, "warmup", lambda *a, **kw: warmups.append(True))
     monkeypatch.setattr(SalesAgent, "ready", property(lambda self: True))
     def stub_run(self, text, session):
         reply = "المتجر في صيانة مؤقتة ومش قادر أتحقق من المنتجات دلوقتي. جرّب تاني بعد شوية."
@@ -195,6 +196,7 @@ def test_the_real_app_script_runs_end_to_end_without_exceptions(monkeypatch):
     monkeypatch.setattr(SalesAgent, "run", stub_run)
     at = at_mod.AppTest.from_file(str(__import__("pathlib").Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
     assert not at.exception
+    assert warmups == []
     labels = [b.label for b in at.button]
     assert all(t in labels for _, t in chat.CHIPS)
     next(b for b in at.button if b.label == "عروض وخصومات").click().run()
