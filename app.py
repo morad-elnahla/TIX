@@ -18,7 +18,7 @@ st.set_page_config(page_title="TIX", page_icon="🛒", layout="wide")
 
 @st.cache_resource(show_spinner=False)
 def get_agent() -> SalesAgent:
-    """Share the agent and its catalog of API products enriched with storefront links."""
+    """Share the agent and its client for resolving canonical product pages."""
     return SalesAgent()
 
 

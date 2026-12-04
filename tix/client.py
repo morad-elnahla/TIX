@@ -80,8 +80,10 @@ class TixClient:
                         if len(document) >= 262144:
                             break
                     parser.feed(document.decode("utf-8", errors="replace"))
+                elif response.status_code in (403, 429) or response.status_code >= 500:
+                    parser.url = self._published_links_snapshot().get(pid)
         except (requests.RequestException, ValueError):
-            pass
+            parser.url = self._published_links_snapshot().get(pid)
         with self._cache_lock:
             self._cache[key] = (time.time() + (900 if parser.url else 30), parser.url)
             self._cache.move_to_end(key)
@@ -98,6 +100,16 @@ class TixClient:
                     if url:
                         card["url"] = url
 
+    @staticmethod
+    def _published_links_snapshot() -> dict[int, str]:
+        path = Path(__file__).resolve().parents[1] / "data" / "storefront-links.json"
+        try:
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {int(pid): url for pid, value in snapshot.items()
+                if pid.isdecimal() and (url := storefront_url(value, int(pid)))}
+
     def storefront_links(self) -> dict[int, str]:
         """Read the storefront's published URLs once per snapshot, without API credentials."""
         try:
@@ -110,13 +122,7 @@ class TixClient:
             log.warning("Storefront sitemap unavailable (%s)", type(exc).__name__)
             # Some hosting networks cannot fetch the public storefront. Use its
             # checked-in published links only for IDs still present in the live API.
-            path = Path(__file__).resolve().parents[1] / "data" / "storefront-links.json"
-            try:
-                snapshot = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return {}
-            return {int(pid): url for pid, value in snapshot.items()
-                    if pid.isdecimal() and (url := storefront_url(value, int(pid)))}
+            return self._published_links_snapshot()
         links = {}
         for node in root.findall("{*}url/{*}loc"):
             candidate = (node.text or "").strip()
