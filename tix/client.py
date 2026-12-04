@@ -1,6 +1,8 @@
 """The only place that talks HTTP to TIX."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 import json
 import logging
 from pathlib import Path
@@ -20,6 +22,18 @@ from tix import endpoints as ep
 from tix.schemas import storefront_url
 
 log = logging.getLogger("tix.client")
+
+
+class _ProductPage(HTMLParser):
+    def __init__(self, pid: int):
+        super().__init__()
+        self.pid = pid
+        self.url = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "link" and "canonical" in (values.get("rel") or "").lower().split():
+            self.url = storefront_url(values.get("href"), self.pid) or self.url
 
 
 class TixAPIError(Exception):
@@ -47,6 +61,42 @@ class TixClient:
         self._breaker_lock = threading.Lock()
         self._breaker_failures = 0
         self._breaker_open_until = 0.0
+
+    def _canonical_product_url(self, pid: int) -> str | None:
+        # The ID route is only a lookup. Return the URL declared by the store.
+        key = f"storefront-canonical:{pid}"
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry and time.time() < entry[0]:
+                return entry[1]
+        parser = _ProductPage(pid)
+        try:
+            with requests.get(f"{config.TIX_SITE_URL}/product/{pid}", stream=True,
+                              allow_redirects=False, timeout=min(4, self.timeout)) as response:
+                if response.status_code == 200:
+                    document = bytearray()
+                    for chunk in response.iter_content(8192):
+                        document.extend(chunk)
+                        if len(document) >= 262144:
+                            break
+                    parser.feed(document.decode("utf-8", errors="replace"))
+        except (requests.RequestException, ValueError):
+            pass
+        with self._cache_lock:
+            self._cache[key] = (time.time() + (900 if parser.url else 30), parser.url)
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_maxsize:
+                self._cache.popitem(last=False)
+        return parser.url
+
+    def complete_card_links(self, cards: list[dict]) -> None:
+        missing = [card for card in cards if not card.get("url") and isinstance(card.get("id"), int)]
+        if missing:
+            with ThreadPoolExecutor(max_workers=min(4, len(missing))) as workers:
+                for card, url in zip(missing, workers.map(self._canonical_product_url,
+                                                          [card["id"] for card in missing])):
+                    if url:
+                        card["url"] = url
 
     def storefront_links(self) -> dict[int, str]:
         """Read the storefront's published URLs once per snapshot, without API credentials."""

@@ -56,7 +56,7 @@ flowchart TD
 **Catalog freshness.** After the cache TTL expires, shopping activity triggers a refresh. Changed records update the index, and unchanged records reuse it. A failed refresh keeps the previous usable snapshot. The trusted storefront backend can also request a refresh after a catalog change.
 
 > [!NOTE]
-> **عرض المنتج** opens the detail page using the API link or a link published for the same product ID in the official storefront sitemap. If the sitemap is unreachable, the app can use a previously published link for the same live catalog ID. If neither source provides a valid link, the card shows **رابط المنتج غير متاح**. Standalone chat opens the link in the same tab. Embedded chat opens a new tab so the storefront can load outside Streamlit’s frame. Prices and stock reflect the latest usable catalog snapshot.
+> **عرض المنتج** opens the detail page using the API link or a link published for the same product ID in the official storefront sitemap. If the sitemap is unreachable, the app can use a previously published link for the same live catalog ID. For a displayed product missing from these sources, TIX checks the storefront page for a canonical URL matching the catalog ID. If the page also lacks a verified link, the card shows **رابط المنتج غير متاح**. Standalone chat opens the link in the same tab. Embedded chat opens a new tab so the storefront can load outside Streamlit’s frame. Prices and stock reflect the latest usable catalog snapshot.
 
 ## 🎟️ Daily questions and identity
 

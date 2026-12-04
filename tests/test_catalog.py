@@ -153,3 +153,35 @@ def test_catalog_matches_published_storefront_links_by_id(monkeypatch):
     assert catalog.load()
     assert [p.detail_url for p in catalog.products] == [
         "https://tix-eg.com/product/1/matched", "https://tix-eg.com/product/2/api-link", None, None]
+
+
+def test_missing_card_links_use_matching_storefront_canonical_and_cache(monkeypatch):
+    from tix.client import TixClient
+
+    fetched = []
+    class Page:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def iter_content(self, size):
+            # The storefront can stream page metadata after the initial HTML head.
+            yield b'<html><head></head><body><link href="/product/644/daky" rel="canonical"></body>'
+
+    def fetch(url, **kwargs):
+        fetched.append(url)
+        assert not kwargs["allow_redirects"]
+        return Page()
+
+    monkeypatch.setattr("tix.client.requests.get", fetch)
+    client = TixClient(token="")
+    cards = [{"id": 644}, {"id": 645}, {"id": 646, "url": "https://tix-eg.com/product/646"}]
+    client.complete_card_links(cards)
+    assert cards[0]["url"] == "https://tix-eg.com/product/644/daky"
+    assert "url" not in cards[1]
+    client.complete_card_links([{"id": 644}, {"id": 645}])
+    assert sorted(fetched) == ["https://tix-eg.com/product/644", "https://tix-eg.com/product/645"]

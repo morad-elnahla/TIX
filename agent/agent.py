@@ -95,6 +95,10 @@ class SalesAgent:
             answer = clean_model_reply(answer)
             if session.messages and session.messages[-1].get("role") == "assistant":
                 session.messages[-1]["content"] = answer
+                cards = session.messages[-1].get("products")
+                resolve = getattr(getattr(self.tools, "client", None), "complete_card_links", None)
+                if cards and resolve:
+                    resolve(cards)
             trial_successful = bool(answer and not session.degraded and
                                     session.search_reason not in {"policy_degraded", "daily_token_budget"})
             if trial_store is not None and trial_lease is not None:
