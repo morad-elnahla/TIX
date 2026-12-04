@@ -732,7 +732,7 @@ def test_llm_capture_transcripts_are_isolated_per_case():
     assert transcripts[0][0]["content"] == "first scripted answer"
 
 
-def test_eval_capture_forwards_new_chat_and_provider_kwargs(monkeypatch):
+def test_eval_capture_forwards_new_chat_and_provider_kwargs():
     from types import SimpleNamespace
     import inspect
     from agent.llm import GroqLLM
@@ -749,11 +749,11 @@ def test_eval_capture_forwards_new_chat_and_provider_kwargs(monkeypatch):
 
     endpoint = CreateEndpoint()
     transport = SimpleNamespace(chat=SimpleNamespace(completions=endpoint))
-    llm = GroqLLM(client=transport, models=["openai/gpt-oss-20b"])
+    delays = []
+    llm = GroqLLM(client=transport, models=["openai/gpt-oss-20b"], sleep=delays.append)
     llm._checked = True
     original_chat = inspect.signature(llm.chat)
     original_call = inspect.signature(llm._call)
-    original_sleep = inspect.signature(llm._sleep)
     original_create = inspect.signature(endpoint.create)
     capture = _LLMCapture(llm)
 
@@ -764,8 +764,9 @@ def test_eval_capture_forwards_new_chat_and_provider_kwargs(monkeypatch):
                    "max_tokens": 3210, "reasoning_effort": "low"}
     original_call.bind(**call_kwargs)
     inspect.signature(llm._call).bind(**call_kwargs)
-    original_sleep.bind(0)
-    inspect.signature(llm._sleep).bind(0)
+    llm._sleep(0.25)
+    assert delays == [0.25]
+    assert [event["kind"] for event in capture.sleep_events] == ["llm_cooldown_or_retry"]
     provider_kwargs = {"model": "openai/gpt-oss-20b", "messages": [], "max_tokens": 3210,
                        "reasoning_effort": "low"}
     original_create.bind(**provider_kwargs)
