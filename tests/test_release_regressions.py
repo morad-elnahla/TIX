@@ -96,7 +96,7 @@ def test_reference_styling_uses_tix_brand_and_real_browser_navigation():
     assert 'grid-template-columns: repeat(3,minmax(0,1fr))' in styles.CSS
     assert 'width: 525px !important' in styles.CSS
     assert '--tix-window-red' in styles.CSS
-    assert "w.location.assign(url.href)" in styles.WIDGET_JS
+    assert "location.assign" not in styles.WIDGET_JS  # Allow native target="_top" navigation
     assert "#tix-expand" in styles.WIDGET_JS
     assert "d.cookie" in styles.widget_js('a'*32)
     assert 'tix_guest_id=' in styles.widget_js('a'*32)

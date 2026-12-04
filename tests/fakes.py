@@ -63,6 +63,9 @@ class FakeClient:
         self.live_fail = live_fail
         self.calls: list[tuple] = []
 
+    def storefront_links(self):
+        return {}
+
     @classmethod
     def from_real_fixture(cls, path=None):
         """Load the scrubbed, offline real catalogue subset used by transcript regressions."""

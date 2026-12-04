@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import logging
+import re
+import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
 import random
 import threading
 import time
@@ -12,6 +15,7 @@ import requests
 
 import config
 from tix import endpoints as ep
+from tix.schemas import storefront_url
 
 log = logging.getLogger("tix.client")
 
@@ -41,6 +45,29 @@ class TixClient:
         self._breaker_lock = threading.Lock()
         self._breaker_failures = 0
         self._breaker_open_until = 0.0
+
+    def storefront_links(self) -> dict[int, str]:
+        """Read the storefront's published URLs once per snapshot, without API credentials."""
+        try:
+            response = requests.get(f"{config.TIX_SITE_URL}/sitemap.xml", timeout=self.timeout)
+            response.raise_for_status()
+            root = ET.fromstring(response.content)
+        except (requests.RequestException, ET.ParseError) as exc:
+            log.warning("Storefront sitemap unavailable (%s)", type(exc).__name__)
+            return {}
+        links = {}
+        for node in root.findall("{*}url/{*}loc"):
+            candidate = (node.text or "").strip()
+            try:
+                match = re.match(r"^/product/([0-9]{1,18})(?:/|$)", urlsplit(candidate).path)
+            except ValueError:
+                continue
+            if match:
+                pid = int(match[1])
+                url = storefront_url(candidate, pid)
+                if url:
+                    links[pid] = url
+        return links
 
     def get(self, path: str, params: dict | None = None, cache: bool | float = False,
             request_timeout: float | None = None) -> Any:

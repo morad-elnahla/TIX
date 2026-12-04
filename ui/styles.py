@@ -203,15 +203,6 @@ WIDGET_JS = """
       if (empty) empty.hidden = found !== 0;
     });
     d.addEventListener('click', function (e) {
-      const link = e.target.closest('a[data-tix-product-link]');
-      if (link) {
-        e.preventDefault();
-        try {
-          const url = new URL(link.href);
-          if (url.protocol === 'https:' || url.protocol === 'http:') w.location.assign(url.href);
-        } catch (_) {}
-        return;
-      }
       const fav = e.target.closest('button[data-tix-fav]');
       if (fav) {
         e.preventDefault();

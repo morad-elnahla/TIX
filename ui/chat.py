@@ -93,8 +93,7 @@ def _safe_url(u) -> str:
 def _cards(products: list[dict], lang: str) -> str:
     """Screenshot-matched shopping cards, backed ONLY by actual catalogue data.
 
-    An entire verified product tile is a normal link; JS also redirects the top
-    browser tab to the product detail page (not an iframe or a new tab).
+    The verified product tile uses a native link targeting the top browser tab.
     """
     cur = msg(lang, "currency")
     out = []
@@ -117,7 +116,7 @@ def _cards(products: list[dict], lang: str) -> str:
         brand_html = f'<div class="cb">{brand}</div>' if brand else ''
         price_html = f'<div class="cp"><b>{price} {html.escape(cur)}</b>{old}</div>'
         url = html.escape(storefront_url(c.get("url"), c.get("id")) or "", quote=True)
-        action = 'عرض المنتج <span aria-hidden="true">↗</span>' if url else 'غير متاح'
+        action = 'عرض المنتج <span aria-hidden="true">↗</span>' if url else 'رابط المنتج غير متاح'
         content = (f'{badge}{image}{title}{brand_html}{price_html}'
                    f'<span class="cbuy">{action}</span>')
         if url:

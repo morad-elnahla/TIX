@@ -56,7 +56,7 @@ flowchart TD
 **Catalog freshness.** After the cache TTL expires, shopping activity triggers a refresh. Changed records update the index, and unchanged records reuse it. A failed refresh keeps the previous usable snapshot. The trusted storefront backend can also request a refresh after a catalog change.
 
 > [!NOTE]
-> **عرض المنتج** opens the detail page in the same tab when the API supplies an eligible URL on the configured storefront. If the API provides only an ID or slug, the card shows **غير متاح**. Prices and stock reflect the latest usable catalog snapshot.
+> **عرض المنتج** opens the detail page in the same tab using the API link or a link published for the same product ID in the official storefront sitemap. If neither source provides a valid link, the card shows **رابط المنتج غير متاح**. Prices and stock reflect the latest usable catalog snapshot.
 
 ## 🎟️ Daily questions and identity
 

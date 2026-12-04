@@ -133,3 +133,23 @@ def test_tix_api_circuit_breaker_stops_repeating_failed_requests_after_threshold
     with pytest.raises(TixAPIError, match="circuit breaker is open"):
         client.get("/api/test")
     assert fake.calls == 5
+
+
+def test_catalog_matches_published_storefront_links_by_id(monkeypatch):
+    from types import SimpleNamespace
+    from tix.client import TixClient
+
+    source = FakeClient([{"id": i, "name": f"item {i}", "price": 10} for i in range(1, 5)])
+    source.catalog[1]["product_url"] = "/product/2/api-link"
+    client = TixClient(token="")
+    urls = ["/product/1/matched", "/product/2/alternate", "/products"]
+    entries = [f"<url><loc>https://tix-eg.com{u}</loc></url>" for u in urls]
+    entries.append("<url><loc>https://other.example/product/3/wrong</loc></url>")
+    response = SimpleNamespace(content=("<urlset>" + "".join(entries) + "</urlset>").encode(),
+                               raise_for_status=lambda: None)
+    monkeypatch.setattr("tix.client.requests.get", lambda *args, **kwargs: response)
+    source.storefront_links = client.storefront_links
+    catalog = Catalog(source)
+    assert catalog.load()
+    assert [p.detail_url for p in catalog.products] == [
+        "https://tix-eg.com/product/1/matched", "https://tix-eg.com/product/2/api-link", None, None]

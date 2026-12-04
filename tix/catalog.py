@@ -3,6 +3,7 @@ category tree. It is NOT a second product database: every field comes from the A
 background, and the live search endpoint is still queried on every search."""
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache
 import logging
 import threading
@@ -254,6 +255,11 @@ class Catalog:
                 log.warning("catalogue refresh INCOMPLETE (pages %s failed): keeping the previous %s snapshot (%d products), retry in %ss",
                             sorted(failed), "complete" if self._reliable else "partial", len(self.products), config.CATALOG_RETRY_TTL)
                 return
+            read_links = getattr(self.client, "storefront_links", None)
+            if read_links and any(not p.detail_url for p in products):
+                links = read_links()
+                products = [replace(p, detail_url=links[p.id]) if not p.detail_url and p.id in links
+                            else p for p in products]
             with self._lock:
                 self._pages, self.failed, self.last_page = pages, failed, last_page
                 self.truncated, self.expected_total = truncated, expected_total
